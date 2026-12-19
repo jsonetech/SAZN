@@ -1,0 +1,893 @@
+/* ============================================================================
+   SAZN web styles. Token-only (RS-D11): every color, size and radius comes
+   from tokens.css through var(--*). No literal colors, no magic dimensions
+   beyond structural percentages and unitless line geometry.
+   ============================================================================ */
+
+/* -- Base ---------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+a {
+  color: var(--brand-text);
+  text-decoration-thickness: from-font;
+  text-underline-offset: var(--sp-1);
+}
+
+a:hover {
+  color: var(--brand-hover);
+}
+
+:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  line-height: 1.2;
+}
+
+p {
+  margin: 0;
+}
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+main {
+  flex: 1;
+  width: 100%;
+  max-width: var(--measure-panel);
+  margin-inline: auto;
+  padding: var(--sp-7) var(--sp-5) var(--sp-11);
+}
+
+/* -- Utilities ------------------------------------------------------------ */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  inset-inline-start: var(--sp-5);
+  inset-block-start: calc(-1 * var(--sp-11));
+  z-index: 100;
+  padding: var(--sp-3) var(--sp-5);
+  background: var(--surface-clay);
+  color: var(--text-primary);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-pill);
+  transition: inset-block-start var(--motion-micro) var(--ease-standard);
+}
+
+.skip-link:focus-visible {
+  inset-block-start: var(--sp-3);
+}
+
+.data-small {
+  font-family: var(--font-mono);
+  font-feature-settings: "tnum", "zero";
+  font-size: var(--fs-data-small);
+}
+
+.data-readout {
+  font-family: var(--font-mono);
+  font-feature-settings: "tnum", "zero";
+  font-weight: 700;
+  font-size: var(--fs-data-readout);
+  letter-spacing: -0.02em;
+}
+
+.recipe-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: var(--fs-title1);
+}
+
+.zero-pill {
+  color: var(--text-secondary);
+}
+
+/* -- Materials (DESIGN.md §3) --------------------------------------------- */
+
+.clay-panel {
+  background: var(--surface-clay);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-contact);
+  position: relative;
+  padding: var(--sp-6);
+}
+
+.clay-panel--elevated {
+  background: var(--surface-elevated);
+  border-radius: var(--radius-sheet);
+}
+
+/* RS-D04: high contrast removes shadows and doubles the border. */
+@media (prefers-contrast: more) {
+  .clay-panel {
+    box-shadow: none;
+    border-width: 2px;
+  }
+}
+
+/* RS-D01: a glass surface never nests another one. Fallbacks in cascade:
+   no support, reduced transparency or high contrast resolve to a solid. */
+.glass {
+  background: var(--glass-tint-light);
+  border: 1px solid var(--glass-border-light);
+  border-radius: var(--radius-sheet);
+  position: relative;
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .glass {
+    backdrop-filter: blur(var(--glass-blur));
+  }
+}
+
+/* RS-D02: mandatory scrim behind text over glass. */
+.glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--glass-scrim-light);
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.glass > * {
+  position: relative;
+  z-index: 1;
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .glass {
+    background: var(--surface-clay);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass {
+    background: var(--surface-clay);
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .glass {
+    background: var(--surface-clay);
+    border-width: 2px;
+  }
+  .glass::before {
+    display: none;
+  }
+}
+
+/* -- Controls ------------------------------------------------------------- */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-height: var(--target-touch);
+  padding: var(--sp-3) var(--sp-5);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--surface-clay);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-callout);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--motion-micro) var(--ease-standard);
+}
+
+.button:hover {
+  background: var(--surface-inset);
+  color: var(--text-primary);
+}
+
+.button--primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--text-inverse);
+}
+
+.button--primary:hover {
+  background: var(--brand-hover);
+  color: var(--text-inverse);
+}
+
+.button--cook {
+  min-height: var(--target-cook);
+  padding-inline: var(--sp-7);
+  font-size: var(--fs-headline);
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--target-touch);
+  color: var(--text-secondary);
+  font-size: var(--fs-subhead);
+}
+
+/* -- Icons ---------------------------------------------------------------- */
+
+.icon {
+  width: 1em;
+  height: 1em;
+  flex: none;
+}
+
+.brand-crest {
+  width: var(--sp-8);
+  height: var(--sp-8);
+  color: var(--brand);
+}
+
+/* -- Shell ---------------------------------------------------------------- */
+
+.app-header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-5);
+  border-radius: 0 0 var(--radius-sheet) var(--radius-sheet);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.brand__name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: var(--fs-title3);
+  letter-spacing: 0.04em;
+}
+
+.app-nav__list,
+.switcher__list {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.app-nav__link,
+.switcher__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-touch);
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: var(--fs-subhead);
+  text-decoration: none;
+}
+
+.app-nav__link[aria-current="page"],
+.switcher__link[aria-current="true"] {
+  color: var(--text-primary);
+  background: var(--surface-inset);
+}
+
+.app-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-inline-start: auto;
+}
+
+.app-footer {
+  padding: var(--sp-6) var(--sp-5);
+  border-top: 1px solid var(--surface-hairline);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* -- Screens -------------------------------------------------------------- */
+
+.screen {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-7);
+}
+
+.screen > .recipe-title {
+  font-size: var(--fs-large-title);
+}
+
+/* -- Library -------------------------------------------------------------- */
+
+.library-search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.library-search__field {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: var(--target-touch);
+  padding-inline: var(--sp-4);
+  background: var(--surface-inset);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+}
+
+.library-search__input {
+  flex: 1;
+  min-height: var(--target-touch);
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.library-search__input:focus-visible {
+  outline: none;
+}
+
+.library-search__field:focus-within {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: var(--sp-5);
+  content-visibility: auto;
+}
+
+.recipe-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  height: 100%;
+}
+
+.recipe-card__title {
+  font-size: var(--fs-title2);
+}
+
+.recipe-card__title a {
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.recipe-card__summary {
+  color: var(--text-secondary);
+  font-size: var(--fs-callout);
+}
+
+.recipe-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-block-start: auto;
+  color: var(--text-secondary);
+}
+
+.recipe-card__rating {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--warning);
+}
+
+.library__count {
+  color: var(--text-secondary);
+}
+
+/* -- States --------------------------------------------------------------- */
+
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-4);
+  padding: var(--sp-9) var(--sp-6);
+  border: 1px dashed var(--surface-hairline);
+  border-radius: var(--radius-sheet);
+}
+
+.state .icon {
+  width: var(--sp-9);
+  height: var(--sp-9);
+}
+
+.state--empty .icon {
+  color: var(--text-muted);
+}
+
+.state--error {
+  border-color: var(--danger);
+}
+
+.state--error .icon {
+  color: var(--danger);
+}
+
+.state--offline .icon {
+  color: var(--text-muted);
+}
+
+.state--restricted .icon {
+  color: var(--warning);
+}
+
+.state__title {
+  font-size: var(--fs-title3);
+}
+
+.state__body {
+  max-width: var(--measure-recipe);
+  color: var(--text-secondary);
+}
+
+.skeleton {
+  border-radius: var(--radius-card);
+  background: var(--surface-inset);
+}
+
+.skeleton--card {
+  min-height: var(--sp-13);
+}
+
+.skeleton--title {
+  height: var(--sp-8);
+  width: 60%;
+}
+
+.skeleton--text {
+  height: var(--sp-5);
+  width: 100%;
+}
+
+/* -- Detail --------------------------------------------------------------- */
+
+.detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-7);
+  max-width: var(--measure-recipe);
+}
+
+.detail-hero {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.detail-hero__title {
+  font-size: var(--fs-large-title);
+}
+
+.detail-hero__summary {
+  color: var(--text-secondary);
+}
+
+.detail-hero__rating {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--warning);
+}
+
+.detail-safety {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.detail-safety__title,
+.detail-section__title {
+  font-family: var(--font-display);
+  font-size: var(--fs-title2);
+}
+
+.detail-safety__members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.detail-safety__freshness {
+  color: var(--text-secondary);
+}
+
+.detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.detail-cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+/* -- Safety components ---------------------------------------------------- */
+
+.safety-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--badge-color) calc(var(--state-soft-fill) * 100%), transparent);
+  color: var(--badge-color);
+}
+
+.safety-badge__text {
+  font-size: var(--fs-callout);
+}
+
+.safety-badge__reasons {
+  font-size: var(--fs-footnote);
+}
+
+.rts-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-subhead);
+}
+
+.rts-badge[data-rts="verified"] {
+  color: var(--success);
+}
+
+.rts-badge[data-rts="review"] {
+  color: var(--warning);
+}
+
+.safety-seal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--success);
+}
+
+.safety-seal__note {
+  color: var(--text-muted);
+}
+
+.confidence {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.confidence::before {
+  content: "";
+  flex: 1;
+  height: var(--sp-2);
+  border-radius: var(--radius-pill);
+  background: linear-gradient(
+    to right,
+    var(--success) var(--confidence),
+    var(--surface-inset) var(--confidence)
+  );
+}
+
+.confidence__label {
+  color: var(--text-secondary);
+  order: -1;
+}
+
+.safety-snapshot {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--sp-4);
+}
+
+.safety-snapshot__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-4);
+  background: var(--surface-inset);
+  border-radius: var(--radius-control);
+}
+
+.safety-snapshot__item dt {
+  color: var(--text-muted);
+}
+
+.safety-snapshot__item dd {
+  margin: 0;
+}
+
+.safety-snapshot__status--safe {
+  color: var(--success);
+}
+
+.safety-snapshot__status--warning {
+  color: var(--warning);
+}
+
+.safety-snapshot__status--unknown {
+  color: var(--text-muted);
+}
+
+/* -- Servings ------------------------------------------------------------- */
+
+.servings {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.servings__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-touch);
+  min-height: var(--target-touch);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--surface-clay);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-title3);
+  text-decoration: none;
+}
+
+.servings__button[aria-disabled="true"] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.servings__value {
+  min-width: 7ch;
+  text-align: center;
+  font-size: var(--fs-title3);
+}
+
+/* -- Ingredients and steps ------------------------------------------------ */
+
+.ingredient-list,
+.step-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.ingredient-row {
+  display: grid;
+  grid-template-columns: minmax(6rem, auto) 1fr;
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-4);
+  padding-block: var(--sp-3);
+  border-bottom: 1px solid var(--surface-hairline);
+}
+
+.ingredient-row__amount {
+  font-size: var(--fs-data-small);
+  color: var(--brand-text);
+  white-space: nowrap;
+}
+
+.ingredient-row__warning {
+  grid-column: 1 / -1;
+  color: var(--warning);
+}
+
+.step-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding-block: var(--sp-4);
+  border-bottom: 1px solid var(--surface-hairline);
+}
+
+.step-row__number {
+  color: var(--brand-text);
+}
+
+.step-row__text {
+  font-size: var(--fs-body);
+}
+
+.step-row__data {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  color: var(--text-secondary);
+}
+
+.step-row__timer {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+/* -- Review --------------------------------------------------------------- */
+
+.review-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.review-pane__rating {
+  display: flex;
+  gap: var(--sp-2);
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+
+.review-pane__star {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-touch);
+  color: var(--warning);
+  cursor: pointer;
+}
+
+.review-pane__star input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.review-pane__star:focus-within {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+  border-radius: var(--radius-control);
+}
+
+.review-pane__star span {
+  padding-inline: var(--sp-1);
+  font-size: var(--fs-title2);
+}
+
+.review-pane__label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.review-pane__text {
+  min-height: var(--sp-12);
+  padding: var(--sp-3);
+  background: var(--surface-inset);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  font: inherit;
+  resize: vertical;
+}
+
+.review-pane__hint {
+  color: var(--text-muted);
+}
+
+.review-pane__requires {
+  color: var(--text-secondary);
+}
+
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.review-list__aggregate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--warning);
+}
+
+.review-list__items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.review-list__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.review-list__author {
+  color: var(--text-muted);
+}
+
+.review-list__rating {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--warning);
+}
+
+/* -- Cook stub ------------------------------------------------------------ */
+
+.cook-stub__panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-4);
+}
+
+.cook-stub__panel .icon {
+  width: var(--sp-9);
+  height: var(--sp-9);
+  color: var(--brand);
+}
+
+/* -- Motion guard (RS-D08) ------------------------------------------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R9 (completa, pendiente de commit) | Última verificación: 2026-12-19
+- Fase actual: R10 (completa, pendiente de commit) | Última verificación: 2026-12-19
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -12,17 +12,19 @@
   - R7: `sazn-server::import` (JSON-LD/microdata sin IA, robots.txt RFC 9309, confianza 9500/8500/4000, límites MIME y tamaño); 114 tests unitarios de servidor (+52 de import) + 3 de integración
   - R8: `sazn-receipt` + `sazn-nexus` (recibos firmados, verificación Merkle, bundle auto-verificable, cliente del sidecar con mapeo de errores); 243 tests del workspace; `nexus-acp` por ruta local (ADR-0006)
   - R9: `sazn-server::ai` (capabilities con registry, guards de inyección/presupuesto, schema estricto y evals en bp; proveedor fake en tests); 290 tests del workspace
+  - R10: `sazn-proto` (DTOs de veredicto/receta), `sazn-client::config` y `sazn-web` (design system Leptos 0.7, shell, i18n es/ca/en, library/detail/review, Cook Mode stub); 346 tests del workspace
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R9; siguiente: R10 (`sazn-web`: design system + shell + i18n + library + detail + review)
+  - Commit de R10; siguiente: R11 (Cook Mode web: timers múltiples, wake lock, offline, sesión reanudable)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0013
+  - ADR-0001 … ADR-0014
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
-  - 14 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)
+  - 12 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)
   - KKG: el plural catalán `ous` no resuelve (stem por debajo de `MIN_PLURAL_STEM_LEN`); evals: set dorado semilla de 12 recetas vs 200 por versión de modelo que exige EVALS.md
+  - R10: Playwright/axe no instalados (cobertura equivalente vía SSR markup + ARIA), wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta` pendientes

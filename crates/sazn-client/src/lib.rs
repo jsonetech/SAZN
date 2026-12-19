@@ -2,3 +2,5 @@
 //!
 //! The offline client verifies signed verdicts. It never evaluates safety.
 #![forbid(unsafe_code)]
+
+pub mod config;

@@ -1,0 +1,140 @@
+/* ============================================================================
+   SAZN design tokens (DESIGN.md §2).
+   The color arbiter: the ONLY file where literal colors live.
+   Components must use var(--*) exclusively (RS-D11).
+   ============================================================================ */
+
+:root {
+  /* -- Surfaces - light (default, daytime kitchen) -- */
+  --surface-canvas:    #FBF7F2;
+  --surface-clay:      #FFFFFF;
+  --surface-elevated:  #FFFFFF;
+  --surface-inset:     #F2ECE2;
+  --surface-hairline:  rgba(31,27,22,0.10);
+  --surface-opaque-sep:#E5DDD0;
+
+  /* -- Text -- */
+  --text-primary:   #1F1B16;
+  --text-secondary: #5C5348;
+  --text-muted:     #8A7F72;
+  --text-inverse:   #FBF7F2;
+
+  /* -- Terracotta accent (brand) -- */
+  --brand:       #C2410C;
+  --brand-hover: #D9541C;
+  --brand-dim:   #9A3412;
+  --brand-text:  #9A3412;
+  --brand-glow:  rgba(194,65,12,0.20);
+
+  /* -- States -- */
+  --success: #166534;
+  --warning: #92400E;
+  --danger:  #B91C1C;
+  --info:    #1D4ED8;
+  --state-soft-fill: 0.12;
+
+  /* -- Focus -- */
+  --focus-ring:   #1D4ED8;
+  --focus-width:  3px;
+  --focus-offset: 2px;
+
+  /* -- Glass (navigation) -- */
+  --glass-tint-light:  rgba(255,255,255,0.72);
+  --glass-scrim-light: rgba(11,18,32,0.30);
+  --glass-border-light:rgba(31,27,22,0.08);
+  --glass-blur:        18px;
+
+  /* -- Spacing (base 8, sub-grid 4) -- */
+  --sp-0:0; --sp-1:2px; --sp-2:4px; --sp-3:8px; --sp-4:12px; --sp-5:16px;
+  --sp-6:20px; --sp-7:24px; --sp-8:32px; --sp-9:40px; --sp-10:48px;
+  --sp-11:64px; --sp-12:80px; --sp-13:96px;
+
+  /* -- Radii (superellipse on containers; radius only on pills) -- */
+  --radius-control:10px; --radius-card:16px; --radius-sheet:22px;
+  --radius-chassis:28px; --radius-pill:999px;
+
+  /* -- Typography -- */
+  --font-body:    "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --font-mono:    "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* -- Type scale (comfortable) -- */
+  --fs-large-title:34px; --fs-title1:28px; --fs-title2:22px; --fs-title3:20px;
+  --fs-headline:17px; --fs-body:17px; --fs-callout:16px; --fs-subhead:15px;
+  --fs-footnote:13px; --fs-caption1:12px; --fs-caption2:11px;
+  --fs-data-readout:22px; --fs-data-small:14px;
+  --lh-body:1.5;
+
+  /* -- Motion -- */
+  --motion-micro:120ms; --motion-standard:200ms; --motion-emphasize:320ms;
+  --ease-standard:cubic-bezier(0.25,0.8,0.25,1);
+  --ease-emphasize:cubic-bezier(0.22,1,0.36,1);
+
+  /* -- Targets -- */
+  --target-touch:48px; --target-cook:64px;
+
+  /* -- Reading -- */
+  --measure-recipe:680px; --measure-panel:1200px;
+
+  /* -- Elevation: one contact shadow, light from 135deg NW -- */
+  --shadow-contact: 0 1px 2px rgba(0,0,0,0.06), 0 2px 8px rgba(0,0,0,0.04);
+}
+
+/* -- Dark (warm charcoal, night kitchen) -- */
+:root[data-theme="dark"] {
+  --surface-canvas:   #17140F;
+  --surface-clay:     #221E18;
+  --surface-elevated: #2C2721;
+  --surface-inset:    #120E0A;
+  --surface-hairline: rgba(255,255,255,0.12);
+  --text-primary:   #F3EDE4;
+  --text-secondary: #BDB3A5;
+  --text-muted:     #8A7F72;
+  --text-inverse:   #17140F;
+  --brand:       #FB923C;
+  --brand-hover: #FDBA74;
+  --brand-text:  #FB923C;
+  --success: #4ADE80; --warning: #FBBF24; --danger: #F87171; --info: #93C5FD;
+  --focus-ring: #93C5FD;
+  --glass-tint-light:  rgba(34,30,24,0.62);
+  --glass-scrim-light: rgba(9,13,20,0.62);
+  --glass-border-light:rgba(255,255,255,0.16);
+}
+
+/* -- High contrast -- */
+:root[data-theme="hc"] {
+  --surface-canvas:#000000; --surface-clay:#0A0A0A; --surface-hairline:#FFFFFF;
+  --text-primary:#FFFFFF; --text-secondary:#E6E6E6;
+  --brand:#FFD60A; --brand-text:#FFD60A;
+  --success:#00FF88; --warning:#FFD60A; --danger:#FF6B6B; --info:#FFFFFF;
+  --focus-ring:#FFFFFF;
+}
+
+/* System-level preferences apply when the user has not chosen a theme. */
+@media (prefers-contrast: more) {
+  :root:not([data-theme]) {
+    --surface-canvas:#000000; --surface-clay:#0A0A0A; --surface-hairline:#FFFFFF;
+    --text-primary:#FFFFFF; --text-secondary:#E6E6E6;
+    --brand:#FFD60A; --brand-text:#FFD60A;
+    --success:#00FF88; --warning:#FFD60A; --danger:#FF6B6B; --info:#FFFFFF;
+    --focus-ring:#FFFFFF;
+  }
+}
+
+/* -- Cook Mode (forced override, independent of the system theme) -- */
+:root[data-cook="true"] {
+  --surface-canvas:#0F0D0A; --surface-clay:#1A1611; --surface-elevated:#241F18;
+  --text-primary:#FAF6F0; --text-secondary:#BDB3A5; --text-muted:#8A7F72;
+  --cook-step-number:#FB923C; --cook-timer-active:#FB923C;
+  --cook-timer-finished:#3FB950; --cook-timer-danger:#FF7B72;
+  --cook-safety-warning:#FBBF24; --cook-safety-unknown:#BDB3A5; --cook-safety-safe:#4ADE80;
+  --cook-timerbar-bg:rgba(26,22,17,0.90); --cook-timerbar-border:rgba(255,255,255,0.20);
+  --fs-body:28px; --fs-data-readout:64px;
+  --target-touch:64px;
+}
+
+/* -- Reduced motion (RS-D08) -- */
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-micro:0ms; --motion-standard:0ms; --motion-emphasize:0ms; }
+  * { animation-duration:0.01ms !important; transition-duration:0.01ms !important; }
+}

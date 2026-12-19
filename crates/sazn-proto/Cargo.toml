@@ -9,6 +9,13 @@ authors.workspace = true
 description = "SAZN wire DTOs shared by client and server (no_std + alloc)."
 
 [dependencies]
+sazn-core = { path = "../sazn-core", version = "0.1" }
+# Declared directly (not inherited): this crate is no_std and edition 2021
+# ignores `default-features = false` on workspace deps (ADR-0005).
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

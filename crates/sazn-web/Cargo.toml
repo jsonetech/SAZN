@@ -8,7 +8,22 @@ repository.workspace = true
 authors.workspace = true
 description = "SAZN web client: Leptos SSR + hydrate."
 
+# Exactly one rendering mode must be active at a time:
+#   - `ssr`     (default) for the server render and the SSR tests
+#   - `hydrate` for the wasm client: `--no-default-features --features hydrate`
+[features]
+default = ["ssr"]
+ssr = ["leptos/ssr"]
+hydrate = ["leptos/hydrate", "dep:console_error_panic_hook"]
+
 [dependencies]
+sazn-core = { path = "../sazn-core", version = "0.1" }
+sazn-proto = { path = "../sazn-proto", version = "0.1" }
+console_error_panic_hook = { workspace = true, optional = true }
+leptos = { workspace = true }
+
+[dev-dependencies]
+sazn-client = { path = "../sazn-client", version = "0.1" }
 
 [lints]
 workspace = true

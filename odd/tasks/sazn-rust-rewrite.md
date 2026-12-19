@@ -28,7 +28,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T08 - R7: structured import (JSON-LD -> microdata) without AI.
 - [x] T09 - R8: `sazn-nexus` + `sazn-receipt`; receipt emitted, chained and verified (NexusZT endpoint lives outside this repo).
 - [x] T10 - R9: AI capabilities + registry + guards + evals.
-- [ ] T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.
+- [x] T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.
 - [ ] T12 - R11: Cook Mode web with multiple timers, wake lock, offline, resumable session.
 - [ ] T13 - R12: offline client verification + third-party bundle.
 - [ ] T14 - R13: hardening: export, account deletion, performance, a11y, WASM audit.
@@ -61,6 +61,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-19: T08 (R7) done via delegated writer: `sazn-server::import` with JSON-LD (schema.org, @graph, HowToStep flattening) then microdata fallback, robots.txt (RFC 9309 subset), MIME allowlist and 2 MiB cap; confidence 9500/8500 capped at 4000 when suspicious; 52 new unit tests + 1 DB-backed; `ci: OK`; redirect-hop robots checks and charset handling documented as limitations.
 - 2026-12-19: T09 (R8) done via delegated writer: `sazn-receipt` (attestation, signed receipt, Merkle inclusion, self-contained bundle) + `sazn-nexus` (sidecar client with typed errors); `nexus-acp` from local path (ADR-0006); ed25519-dalek 2 -> 3 to share one copy with nexus-acp; 243 tests workspace-wide; `ci: OK`; `verify-bundle.sh` must be run as `bash scripts/verify-bundle.sh <bundle-dir>` on Windows.
 - 2026-12-19: T10 (R9) done via delegated writer: `sazn-server::ai` with capability registry (parse_recipe_from_html/text), guards (input caps, 20 s/60 s timeouts, retries 1, MicroUsd budget), strict output schema, prompt-injection isolation and eval harness on 12 golden recipes; AI confidence enforced by `sazn-safety::verify_evidence` (7000..=8500 with evidence, <= 4000 without); 290 tests workspace-wide; `ci: OK`; KKG gap 'ous' and 12-vs-200 golden set tracked as debt.
+- 2026-12-19: T11 (R10) done via delegated writer: `sazn-proto` verdict/recipe DTOs, `sazn-client::config` and `sazn-web` (Leptos 0.7 design system from DESIGN.md tokens, shell with skip link and language/theme switchers, es/ca/en catalogs with ICU plurals, library/detail/review screens, six states, Cook Mode stub); 56 new tests (346 workspace-wide); `ci: OK`; hydrate build compiles to wasm32; Playwright/axe, server wiring, token/DOM lints and insta snapshots pending; BSL-1.0 allowed (ADR-0014).
 
 ## Next step
-T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.
+T12 - R11: Cook Mode web with multiple timers, wake lock, offline, resumable session.

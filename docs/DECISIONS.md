@@ -68,3 +68,8 @@ ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflic
 - **Decisión:** agregar `CDLA-Permissive-2.0` a `[licenses].allow` en `deny.toml`; es permisiva y compatible con los objetivos del proyecto.
 - **Consecuencias:** la allowlist crece solo para esta dependencia de TLS; toda licencia nueva sigue requiriendo entrada aquí.
 
+## ADR-0014 - Licencia BSL-1.0 de `xxhash-rust`
+- **Contexto:** R10 agrega `leptos`/`server_fn`, que arrastran `xxhash-rust` bajo Boost Software License 1.0; `cargo deny` la rechazaba.
+- **Decisión:** agregar `BSL-1.0` a `[licenses].allow` en `deny.toml`; es una licencia permisiva compatible.
+- **Consecuencias:** allowlist actualizada; cualquier licencia nueva sigue pasando por este registro.
+

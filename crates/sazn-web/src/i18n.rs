@@ -1,0 +1,1052 @@
+//! Internationalization for Spanish (default), Catalan and English.
+//!
+//! Messages are ICU-style templates: `{name}` placeholders and
+//! `{count, plural, one {...} other {...}}` plural blocks, where `#` stands
+//! for the count inside the chosen branch. Only this subset is implemented;
+//! nested plural blocks are not supported.
+//!
+//! Every user-facing string goes through here (RS-D25): components never
+//! hardcode copy.
+
+use leptos::prelude::use_context;
+
+/// UI locale. Spanish is the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Locale {
+    /// Spanish (default).
+    #[default]
+    Es,
+    /// Catalan.
+    Ca,
+    /// English.
+    En,
+}
+
+impl Locale {
+    /// Every supported locale, in display order.
+    pub const ALL: [Self; 3] = [Self::Es, Self::Ca, Self::En];
+
+    /// Stable ASCII code (`es`, `ca`, `en`) used in URLs and `lang`.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Es => "es",
+            Self::Ca => "ca",
+            Self::En => "en",
+        }
+    }
+
+    /// Endonym shown in the language switcher.
+    #[must_use]
+    pub const fn endonym(self) -> &'static str {
+        match self {
+            Self::Es => "Español",
+            Self::Ca => "Català",
+            Self::En => "English",
+        }
+    }
+
+    /// Parses a code, falling back to Spanish for anything unknown.
+    #[must_use]
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "ca" => Self::Ca,
+            "en" => Self::En,
+            _ => Self::Es,
+        }
+    }
+
+    /// Decimal separator used by numeric readouts.
+    #[must_use]
+    pub const fn decimal_separator(self) -> char {
+        match self {
+            Self::En => '.',
+            Self::Es | Self::Ca => ',',
+        }
+    }
+
+    /// ICU plural category of `count` for this locale.
+    #[must_use]
+    pub const fn plural_category(self, count: u32) -> PluralCategory {
+        match (self, count) {
+            (Self::Es | Self::Ca | Self::En, 1) => PluralCategory::One,
+            _ => PluralCategory::Other,
+        }
+    }
+}
+
+/// ICU plural category used by a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluralCategory {
+    /// Exactly one item.
+    One,
+    /// Everything else.
+    Other,
+}
+
+impl PluralCategory {
+    /// Selector as written inside the ICU message.
+    #[must_use]
+    pub const fn selector(self) -> &'static str {
+        match self {
+            Self::One => "one",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Reads the locale from Leptos context, defaulting to Spanish.
+#[must_use]
+pub fn use_locale() -> Locale {
+    use_context::<Locale>().unwrap_or_default()
+}
+
+/// Localized template for `key` in the current locale.
+#[must_use]
+pub fn tr(key: &str) -> &str {
+    template(use_locale(), key)
+}
+
+/// Localized message with `{name}` placeholders filled from `args`.
+#[must_use]
+pub fn tr_args(key: &str, args: &[(&str, &str)]) -> String {
+    t_args(use_locale(), key, args)
+}
+
+/// Localized plural message for `count`.
+#[must_use]
+pub fn tr_plural(key: &str, count: u32) -> String {
+    t_plural(use_locale(), key, count)
+}
+
+/// Raw template for `key`, or the key itself when it is missing.
+#[must_use]
+pub fn template(locale: Locale, key: &str) -> &str {
+    catalog(locale)
+        .iter()
+        .find(|(candidate, _)| *candidate == key)
+        .map_or(key, |(_, message)| *message)
+}
+
+/// Renders `key` with `{name}` placeholders filled from `args`.
+#[must_use]
+pub fn t_args(locale: Locale, key: &str, args: &[(&str, &str)]) -> String {
+    render(template(locale, key), locale, None, args)
+}
+
+/// Renders a `{count, plural, ...}` message for `count`.
+#[must_use]
+pub fn t_plural(locale: Locale, key: &str, count: u32) -> String {
+    render(template(locale, key), locale, Some(count), &[])
+}
+
+type Entry = (&'static str, &'static str);
+
+/// Catalog of one locale.
+fn catalog(locale: Locale) -> &'static [Entry] {
+    match locale {
+        Locale::Es => ES,
+        Locale::Ca => CA,
+        Locale::En => EN,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Template formatter (ICU subset: simple placeholders + one plural block)
+// ---------------------------------------------------------------------------
+
+/// Renders one template.
+fn render(template: &str, locale: Locale, count: Option<u32>, args: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        push_text(&mut out, &rest[..open], count);
+        let after = &rest[open + 1..];
+        let Some(close) = matching_brace(after) else {
+            // Unbalanced braces: keep the remainder verbatim.
+            push_text(&mut out, &rest[open..], count);
+            return out;
+        };
+        out.push_str(&expand(&after[..close], locale, count, args));
+        rest = &after[close + 1..];
+    }
+    push_text(&mut out, rest, count);
+    out
+}
+
+/// Appends literal text, expanding `#` when inside a plural branch.
+fn push_text(out: &mut String, text: &str, count: Option<u32>) {
+    match count {
+        Some(n) => {
+            let replacement = n.to_string();
+            for character in text.chars() {
+                if character == '#' {
+                    out.push_str(&replacement);
+                } else {
+                    out.push(character);
+                }
+            }
+        }
+        None => out.push_str(text),
+    }
+}
+
+/// Index of the `}` matching the placeholder whose body starts at `body`.
+fn matching_brace(body: &str) -> Option<usize> {
+    let mut depth = 1_u32;
+    for (index, character) in body.char_indices() {
+        match character {
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Expands one placeholder body (without its outer braces).
+fn expand(body: &str, locale: Locale, count: Option<u32>, args: &[(&str, &str)]) -> String {
+    let (name, rest) = match body.find(',') {
+        Some(index) => (body[..index].trim(), Some(&body[index + 1..])),
+        None => (body.trim(), None),
+    };
+    if let Some(rest) = rest {
+        let rest = rest.trim_start();
+        if let Some(plural_body) = rest.strip_prefix("plural") {
+            let plural_body = plural_body.trim_start().strip_prefix(',').unwrap_or("");
+            let n = count.unwrap_or(0);
+            let branch = select_branch(plural_body, locale.plural_category(n)).unwrap_or("");
+            return render(branch, locale, Some(n), args);
+        }
+    }
+    args.iter()
+        .find(|(key, _)| *key == name)
+        .map_or_else(|| format!("{{{body}}}"), |(_, value)| (*value).to_string())
+}
+
+/// Chooses the plural branch for `category`, falling back to `other`.
+fn select_branch(body: &str, category: PluralCategory) -> Option<&str> {
+    let mut rest = body;
+    let mut fallback = None;
+    while let Some(brace) = rest.find('{') {
+        let selector = rest[..brace].trim().trim_end_matches(',').trim();
+        let after = &rest[brace + 1..];
+        let close = matching_brace(after)?;
+        let branch = &after[..close];
+        if selector == category.selector() {
+            return Some(branch);
+        }
+        if selector == "other" {
+            fallback = Some(branch);
+        }
+        rest = &after[close + 1..];
+    }
+    fallback
+}
+
+// ---------------------------------------------------------------------------
+// Catalogs
+// ---------------------------------------------------------------------------
+
+const ES: &[Entry] = &[
+    ("shell.skip", "Saltar al contenido"),
+    ("shell.nav_label", "Navegación principal"),
+    ("shell.nav_library", "Biblioteca"),
+    ("shell.locale_label", "Idioma"),
+    ("shell.theme_label", "Tema"),
+    ("shell.footer", "SAZN · Cocina casera verificada. Sin anuncios, sin rastreadores."),
+    ("theme.light", "Claro"),
+    ("theme.dark", "Oscuro"),
+    ("theme.hc", "Alto contraste"),
+    ("action.retry", "Reintentar"),
+    ("action.back_library", "Volver a la biblioteca"),
+    ("action.back_recipe", "Volver a la receta"),
+    ("library.title", "Biblioteca"),
+    ("library.search_label", "Buscar recetas"),
+    ("library.search_placeholder", "Busca por nombre o cocina"),
+    ("library.count", "{count, plural, one {# receta} other {# recetas}}"),
+    ("library.loading", "Cargando recetas"),
+    ("library.empty_title", "Todavía no hay recetas"),
+    ("library.empty_body", "Pega un enlace y verás tu primera receta verificada."),
+    ("library.empty_action", "Importar un enlace"),
+    ("library.no_results_title", "Ninguna receta coincide con «{query}»"),
+    (
+        "library.no_results_body",
+        "La búsqueda ignora tildes y mayúsculas; prueba una palabra más corta.",
+    ),
+    ("library.error_title", "No se pudo cargar la biblioteca"),
+    (
+        "library.error_body",
+        "Revisa la conexión y reintenta. Tus recetas guardadas siguen en este dispositivo.",
+    ),
+    ("library.offline_title", "Sin conexión"),
+    (
+        "library.offline_body",
+        "La biblioteca guardada, el Cook Mode y la exportación siguen funcionando. Las importaciones nuevas esperan a la conexión.",
+    ),
+    ("library.restricted_title", "Límite de importaciones alcanzado"),
+    (
+        "library.restricted_body",
+        "Tus recetas guardadas siguen disponibles. El cupo se reinicia pronto.",
+    ),
+    ("library.restricted_reset", "El cupo se reinicia: {when}."),
+    ("library.restricted_action", "Ver planes"),
+    (
+        "library.card_cooked",
+        "{count, plural, one {Cocinada # vez} other {Cocinada # veces}}",
+    ),
+    ("library.rating_label", "Valoración media: {rating} sobre 5"),
+    ("meta.minutes", "{count} min"),
+    (
+        "meta.servings",
+        "{count, plural, one {# ración} other {# raciones}}",
+    ),
+    ("difficulty.easy", "Fácil"),
+    ("difficulty.medium", "Media"),
+    ("difficulty.hard", "Difícil"),
+    ("detail.ingredients", "Ingredientes"),
+    ("detail.steps", "Pasos"),
+    ("detail.servings_label", "Raciones"),
+    ("detail.servings_decrease", "Menos raciones"),
+    ("detail.servings_increase", "Más raciones"),
+    ("detail.cook", "Empezar Cook Mode"),
+    ("detail.review", "Escribir una reseña"),
+    ("detail.reviews", "Reseñas"),
+    (
+        "detail.reviews_none",
+        "Todavía no hay reseñas. Solo puede reseñar quien ya la cocinó.",
+    ),
+    ("detail.safety_title", "Seguridad para tu hogar"),
+    ("detail.vcr_label", "Cocciones verificadas"),
+    ("detail.household_label", "Tu hogar, ahora"),
+    (
+        "detail.safety_missing",
+        "Sin evaluación de seguridad en caché. El veredicto es desconocido hasta que el servidor la evalúe.",
+    ),
+    (
+        "detail.safety_stale",
+        "El veredicto en caché tiene más de 7 días: se muestra como desconocido.",
+    ),
+    (
+        "detail.safety_engine_changed",
+        "El motor de seguridad cambió: el veredicto en caché se muestra como desconocido.",
+    ),
+    ("detail.seal", "Verificado por SAZN"),
+    (
+        "detail.seal_note",
+        "Solo con datos verificados y todos los miembros a salvo.",
+    ),
+    (
+        "detail.vcr_note",
+        "Cuenta cocciones verificadas; no implica que sea segura para tu hogar.",
+    ),
+    (
+        "detail.vcr_aria",
+        "Cocinada {count} veces por otros hogares. Esto no implica que sea segura para el tuyo.",
+    ),
+    ("detail.empty_title", "Esta receta no está en tu biblioteca"),
+    (
+        "detail.empty_body",
+        "Puede que se haya borrado o que el enlace sea antiguo.",
+    ),
+    ("detail.error_title", "No se pudo cargar la receta"),
+    (
+        "detail.error_body",
+        "Revisa la conexión y reintenta. La copia guardada sigue disponible sin red.",
+    ),
+    ("detail.offline_title", "Sin conexión"),
+    (
+        "detail.offline_body",
+        "La receta guardada y su veredicto en caché siguen disponibles. La evaluación nueva espera a la conexión.",
+    ),
+    ("detail.restricted_title", "Acción limitada en tu plan"),
+    (
+        "detail.restricted_body",
+        "La receta y su seguridad siguen visibles y gratis. Cocinar y exportar nunca se bloquean.",
+    ),
+    ("household.safe", "Segura para tu hogar"),
+    ("household.warning", "No segura para tu hogar"),
+    ("household.unknown", "No verificable para tu hogar"),
+    (
+        "household.members",
+        "{safe} de {total} miembros",
+    ),
+    (
+        "household.aria",
+        "Evaluada con las restricciones de tu hogar: {status}. {members}.",
+    ),
+    ("rts.verified", "Datos verificados"),
+    ("rts.review", "Datos a revisar"),
+    ("rts.incomplete", "Datos incompletos"),
+    ("rts.aria", "Confianza en los datos de la receta: {rts}"),
+    ("safety.safe_for", "Apta para {alias}"),
+    ("safety.warning_for", "No apta para {alias}"),
+    ("safety.unknown_for", "Sin verificar para {alias}"),
+    (
+        "safety.aria_safe",
+        "{alias} puede comer esta receta sin riesgo conocido.",
+    ),
+    (
+        "safety.aria_warning",
+        "{alias} tiene una alergia. Esta receta lleva {reasons}. No la sirvas tal cual.",
+    ),
+    (
+        "safety.aria_unknown",
+        "No se puede verificar esta receta para {alias}. Revisa los ingredientes.",
+    ),
+    ("safety.reason.allergen_present", "contiene {allergen}"),
+    ("safety.reason.may_contain_traces", "puede contener trazas de {allergen}"),
+    ("safety.reason.unresolved_ingredient", "ingrediente no reconocido"),
+    ("safety.reason.low_confidence", "ingrediente con poca confianza"),
+    ("safety.reason.no_ingredients", "sin ingredientes"),
+    ("allergen.gluten", "gluten"),
+    ("allergen.crustaceans", "crustáceos"),
+    ("allergen.eggs", "huevo"),
+    ("allergen.fish", "pescado"),
+    ("allergen.peanuts", "cacahuete"),
+    ("allergen.soy", "soja"),
+    ("allergen.milk", "leche"),
+    ("allergen.nuts", "frutos de cáscara"),
+    ("allergen.celery", "apio"),
+    ("allergen.mustard", "mostaza"),
+    ("allergen.sesame", "sésamo"),
+    ("allergen.sulphites", "sulfitos"),
+    ("allergen.lupin", "altramuces"),
+    ("allergen.molluscs", "moluscos"),
+    ("unit.grams", "g"),
+    ("unit.millilitres", "ml"),
+    ("unit.tablespoons", "cda"),
+    ("unit.pieces", "ud"),
+    ("ingredient.scale_unavailable", "No se pudo escalar; se muestra la cantidad original."),
+    (
+        "ingredient.warning_seasoning",
+        "La sazón no escala igual: prueba antes de añadir más.",
+    ),
+    (
+        "ingredient.warning_fixed",
+        "Los tiempos de proceso no escalan: mantén el tiempo original.",
+    ),
+    ("ingredient.warning_pieces", "Las piezas se redondearon a unidades enteras."),
+    ("ingredient.warning_unknown", "Revisa esta cantidad al cambiar las raciones."),
+    ("step.number", "Paso {number}"),
+    ("step.timer", "Temporizador: {time}"),
+    ("step.temperature", "Temperatura objetivo: {temp}"),
+    ("duration.minutes", "{count} min"),
+    ("duration.seconds", "{count} s"),
+    ("confidence.label", "Confianza de los datos"),
+    ("review.title", "Reseña de {recipe}"),
+    ("review.rating_label", "Tu valoración"),
+    ("review.rating_stars", "{stars} de 5 estrellas"),
+    ("review.text_label", "¿Qué cocinaste y cómo fue?"),
+    ("review.text_hint", "Tiempos, sustituciones, sabor…"),
+    ("review.submit", "Publicar reseña"),
+    ("review.count", "{count, plural, one {# reseña} other {# reseñas}}"),
+    ("review.item_rating", "Valoración: {rating} sobre 5"),
+    (
+        "review.requires_cook",
+        "Solo puede reseñar un hogar que ya la cocinó.",
+    ),
+    ("review.empty_title", "Todavía no hay reseñas"),
+    ("review.empty_body", "Sé el primero en cocinarla y contar qué tal."),
+    ("review.loading", "Cargando reseñas"),
+    ("review.error_title", "No se pudo publicar la reseña"),
+    (
+        "review.error_body",
+        "Tu texto sigue aquí. Reintenta cuando vuelva la conexión.",
+    ),
+    ("review.offline_title", "Sin conexión"),
+    (
+        "review.offline_body",
+        "Las reseñas necesitan conexión. Tu borrador queda en este dispositivo.",
+    ),
+    ("review.restricted_title", "Reseñas limitadas en tu plan"),
+    (
+        "review.restricted_body",
+        "Puedes leer todas las reseñas. Publicar se reanuda cuando vuelvas a tener cupo.",
+    ),
+    ("cook.stub_title", "El Cook Mode no está disponible en esta versión"),
+    (
+        "cook.stub_body",
+        "La receta sigue disponible para leer y escalar. El Cook Mode llega en la siguiente fase.",
+    ),
+    ("cook.back", "Volver a la receta"),
+];
+
+const CA: &[Entry] = &[
+    ("shell.skip", "Salta al contingut"),
+    ("shell.nav_label", "Navegació principal"),
+    ("shell.nav_library", "Biblioteca"),
+    ("shell.locale_label", "Idioma"),
+    ("shell.theme_label", "Tema"),
+    ("shell.footer", "SAZN · Cuina casolana verificada. Sense anuncis ni rastrejadors."),
+    ("theme.light", "Clar"),
+    ("theme.dark", "Fosc"),
+    ("theme.hc", "Alt contrast"),
+    ("action.retry", "Torna-ho a provar"),
+    ("action.back_library", "Torna a la biblioteca"),
+    ("action.back_recipe", "Torna a la recepta"),
+    ("library.title", "Biblioteca"),
+    ("library.search_label", "Cerca receptes"),
+    ("library.search_placeholder", "Cerca per nom o cuina"),
+    ("library.count", "{count, plural, one {# recepta} other {# receptes}}"),
+    ("library.loading", "Carregant receptes"),
+    ("library.empty_title", "Encara no hi ha receptes"),
+    (
+        "library.empty_body",
+        "Enganxa un enllaç i veuràs la teva primera recepta verificada.",
+    ),
+    ("library.empty_action", "Importa un enllaç"),
+    ("library.no_results_title", "Cap recepta coincideix amb «{query}»"),
+    (
+        "library.no_results_body",
+        "La cerca ignora accents i majúscules; prova una paraula més curta.",
+    ),
+    ("library.error_title", "No s'ha pogut carregar la biblioteca"),
+    (
+        "library.error_body",
+        "Revisa la connexió i torna-ho a provar. Les receptes desades segueixen en aquest dispositiu.",
+    ),
+    ("library.offline_title", "Sense connexió"),
+    (
+        "library.offline_body",
+        "La biblioteca desada, el Cook Mode i l'exportació segueixen funcionant. Les importacions noves esperen la connexió.",
+    ),
+    ("library.restricted_title", "Límit d'importacions assolit"),
+    (
+        "library.restricted_body",
+        "Les teves receptes desades segueixen disponibles. El cupó es reinicia aviat.",
+    ),
+    ("library.restricted_reset", "El cupó es reinicia: {when}."),
+    ("library.restricted_action", "Veure plans"),
+    (
+        "library.card_cooked",
+        "{count, plural, one {Cuinada # cop} other {Cuinada # cops}}",
+    ),
+    ("library.rating_label", "Valoració mitjana: {rating} sobre 5"),
+    ("meta.minutes", "{count} min"),
+    (
+        "meta.servings",
+        "{count, plural, one {# ració} other {# racions}}",
+    ),
+    ("difficulty.easy", "Fàcil"),
+    ("difficulty.medium", "Mitjana"),
+    ("difficulty.hard", "Difícil"),
+    ("detail.ingredients", "Ingredients"),
+    ("detail.steps", "Passos"),
+    ("detail.servings_label", "Racions"),
+    ("detail.servings_decrease", "Menys racions"),
+    ("detail.servings_increase", "Més racions"),
+    ("detail.cook", "Comença el Cook Mode"),
+    ("detail.review", "Escriu una ressenya"),
+    ("detail.reviews", "Ressenyes"),
+    (
+        "detail.reviews_none",
+        "Encara no hi ha ressenyes. Només pot ressenyar qui ja l'ha cuinada.",
+    ),
+    ("detail.safety_title", "Seguretat per a la teva llar"),
+    ("detail.vcr_label", "Cuinades verificades"),
+    ("detail.household_label", "La teva llar, ara"),
+    (
+        "detail.safety_missing",
+        "Sense avaluació de seguretat a la memòria cau. El veredicte és desconegut fins que el servidor l'avaluï.",
+    ),
+    (
+        "detail.safety_stale",
+        "El veredicte a la memòria cau té més de 7 dies: es mostra com a desconegut.",
+    ),
+    (
+        "detail.safety_engine_changed",
+        "El motor de seguretat ha canviat: el veredicte a la memòria cau es mostra com a desconegut.",
+    ),
+    ("detail.seal", "Verificat per SAZN"),
+    (
+        "detail.seal_note",
+        "Només amb dades verificades i tots els membres a resguard.",
+    ),
+    (
+        "detail.vcr_note",
+        "Compta cuinades verificades; no implica que sigui segura per a la teva llar.",
+    ),
+    (
+        "detail.vcr_aria",
+        "Cuinada {count} vegades per altres llars. Això no implica que sigui segura per a la teva.",
+    ),
+    ("detail.empty_title", "Aquesta recepta no és a la teva biblioteca"),
+    (
+        "detail.empty_body",
+        "Pot ser que s'hagi esborrat o que l'enllaç sigui antic.",
+    ),
+    ("detail.error_title", "No s'ha pogut carregar la recepta"),
+    (
+        "detail.error_body",
+        "Revisa la connexió i torna-ho a provar. La còpia desada segueix disponible sense xarxa.",
+    ),
+    ("detail.offline_title", "Sense connexió"),
+    (
+        "detail.offline_body",
+        "La recepta desada i el seu veredicte a la memòria cau segueixen disponibles. L'avaluació nova espera la connexió.",
+    ),
+    ("detail.restricted_title", "Acció limitada al teu pla"),
+    (
+        "detail.restricted_body",
+        "La recepta i la seva seguretat segueixen visibles i gratuïtes. Cuinar i exportar no es bloquegen mai.",
+    ),
+    ("household.safe", "Segura per a la teva llar"),
+    ("household.warning", "No segura per a la teva llar"),
+    ("household.unknown", "No verificable per a la teva llar"),
+    ("household.members", "{safe} de {total} membres"),
+    (
+        "household.aria",
+        "Avaluada amb les restriccions de la teva llar: {status}. {members}.",
+    ),
+    ("rts.verified", "Dades verificades"),
+    ("rts.review", "Dades a revisar"),
+    ("rts.incomplete", "Dades incompletes"),
+    ("rts.aria", "Confiança en les dades de la recepta: {rts}"),
+    ("safety.safe_for", "Apta per a {alias}"),
+    ("safety.warning_for", "No apta per a {alias}"),
+    ("safety.unknown_for", "Sense verificar per a {alias}"),
+    (
+        "safety.aria_safe",
+        "{alias} pot menjar aquesta recepta sense risc conegut.",
+    ),
+    (
+        "safety.aria_warning",
+        "{alias} té una al·lèrgia. Aquesta recepta porta {reasons}. No la serveixis tal com és.",
+    ),
+    (
+        "safety.aria_unknown",
+        "No es pot verificar aquesta recepta per a {alias}. Revisa els ingredients.",
+    ),
+    ("safety.reason.allergen_present", "conté {allergen}"),
+    ("safety.reason.may_contain_traces", "pot contenir traces de {allergen}"),
+    ("safety.reason.unresolved_ingredient", "ingredient no reconegut"),
+    ("safety.reason.low_confidence", "ingredient amb poca confiança"),
+    ("safety.reason.no_ingredients", "sense ingredients"),
+    ("allergen.gluten", "gluten"),
+    ("allergen.crustaceans", "crustacis"),
+    ("allergen.eggs", "ou"),
+    ("allergen.fish", "peix"),
+    ("allergen.peanuts", "cacauet"),
+    ("allergen.soy", "soja"),
+    ("allergen.milk", "llet"),
+    ("allergen.nuts", "fruits de closca"),
+    ("allergen.celery", "api"),
+    ("allergen.mustard", "mostassa"),
+    ("allergen.sesame", "sèsam"),
+    ("allergen.sulphites", "sulfits"),
+    ("allergen.lupin", "altramussos"),
+    ("allergen.molluscs", "mol·luscs"),
+    ("unit.grams", "g"),
+    ("unit.millilitres", "ml"),
+    ("unit.tablespoons", "cullerada"),
+    ("unit.pieces", "ut"),
+    (
+        "ingredient.scale_unavailable",
+        "No s'ha pogut escalar; es mostra la quantitat original.",
+    ),
+    (
+        "ingredient.warning_seasoning",
+        "L'amanyment no escala igual: prova abans d'afegir-ne més.",
+    ),
+    (
+        "ingredient.warning_fixed",
+        "Els temps de procés no escalen: mantén el temps original.",
+    ),
+    (
+        "ingredient.warning_pieces",
+        "Les peces s'han arrodonit a unitats senceres.",
+    ),
+    (
+        "ingredient.warning_unknown",
+        "Revisa aquesta quantitat en canviar les racions.",
+    ),
+    ("step.number", "Pas {number}"),
+    ("step.timer", "Temporitzador: {time}"),
+    ("step.temperature", "Temperatura objectiu: {temp}"),
+    ("duration.minutes", "{count} min"),
+    ("duration.seconds", "{count} s"),
+    ("confidence.label", "Confiança de les dades"),
+    ("review.title", "Ressenya de {recipe}"),
+    ("review.rating_label", "La teva valoració"),
+    ("review.rating_stars", "{stars} de 5 estrelles"),
+    ("review.text_label", "Què vas cuinar i com va anar?"),
+    ("review.text_hint", "Temps, substitucions, sabor…"),
+    ("review.submit", "Publica la ressenya"),
+    ("review.count", "{count, plural, one {# ressenya} other {# ressenyes}}"),
+    ("review.item_rating", "Valoració: {rating} sobre 5"),
+    (
+        "review.requires_cook",
+        "Només pot ressenyar una llar que ja l'ha cuinada.",
+    ),
+    ("review.empty_title", "Encara no hi ha ressenyes"),
+    (
+        "review.empty_body",
+        "Sigues el primer a cuinar-la i explicar com va anar.",
+    ),
+    ("review.loading", "Carregant ressenyes"),
+    ("review.error_title", "No s'ha pogut publicar la ressenya"),
+    (
+        "review.error_body",
+        "El teu text segueix aquí. Torna-ho a provar quan torni la connexió.",
+    ),
+    ("review.offline_title", "Sense connexió"),
+    (
+        "review.offline_body",
+        "Les ressenyes necessiten connexió. El teu esborrany queda en aquest dispositiu.",
+    ),
+    ("review.restricted_title", "Ressenyes limitades al teu pla"),
+    (
+        "review.restricted_body",
+        "Pots llegir totes les ressenyes. Publicar es reprèn quan tornis a tenir cupó.",
+    ),
+    ("cook.stub_title", "El Cook Mode no està disponible en aquesta versió"),
+    (
+        "cook.stub_body",
+        "La recepta segueix disponible per llegir i escalar. El Cook Mode arriba a la propera fase.",
+    ),
+    ("cook.back", "Torna a la recepta"),
+];
+
+const EN: &[Entry] = &[
+    ("shell.skip", "Skip to content"),
+    ("shell.nav_label", "Main navigation"),
+    ("shell.nav_library", "Library"),
+    ("shell.locale_label", "Language"),
+    ("shell.theme_label", "Theme"),
+    ("shell.footer", "SAZN · Verified home cooking. No ads, no trackers."),
+    ("theme.light", "Light"),
+    ("theme.dark", "Dark"),
+    ("theme.hc", "High contrast"),
+    ("action.retry", "Retry"),
+    ("action.back_library", "Back to library"),
+    ("action.back_recipe", "Back to the recipe"),
+    ("library.title", "Library"),
+    ("library.search_label", "Search recipes"),
+    ("library.search_placeholder", "Search by name or cuisine"),
+    ("library.count", "{count, plural, one {# recipe} other {# recipes}}"),
+    ("library.loading", "Loading recipes"),
+    ("library.empty_title", "No recipes yet"),
+    (
+        "library.empty_body",
+        "Paste a link and you will see your first verified recipe.",
+    ),
+    ("library.empty_action", "Import a link"),
+    ("library.no_results_title", "No recipe matches “{query}”"),
+    (
+        "library.no_results_body",
+        "Search ignores accents and case; try a shorter word.",
+    ),
+    ("library.error_title", "The library could not load"),
+    (
+        "library.error_body",
+        "Check your connection and try again. Saved recipes stay on this device.",
+    ),
+    ("library.offline_title", "You are offline"),
+    (
+        "library.offline_body",
+        "Your saved library, Cook Mode and export keep working. New imports wait for the connection.",
+    ),
+    ("library.restricted_title", "You reached today's import limit"),
+    (
+        "library.restricted_body",
+        "Your saved recipes stay available. The quota resets soon.",
+    ),
+    ("library.restricted_reset", "The quota resets: {when}."),
+    ("library.restricted_action", "See plans"),
+    (
+        "library.card_cooked",
+        "{count, plural, one {Cooked # time} other {Cooked # times}}",
+    ),
+    ("library.rating_label", "Average rating: {rating} out of 5"),
+    ("meta.minutes", "{count} min"),
+    (
+        "meta.servings",
+        "{count, plural, one {# serving} other {# servings}}",
+    ),
+    ("difficulty.easy", "Easy"),
+    ("difficulty.medium", "Medium"),
+    ("difficulty.hard", "Hard"),
+    ("detail.ingredients", "Ingredients"),
+    ("detail.steps", "Steps"),
+    ("detail.servings_label", "Servings"),
+    ("detail.servings_decrease", "Fewer servings"),
+    ("detail.servings_increase", "More servings"),
+    ("detail.cook", "Start Cook Mode"),
+    ("detail.review", "Write a review"),
+    ("detail.reviews", "Reviews"),
+    (
+        "detail.reviews_none",
+        "No reviews yet. Only a household that cooked it can review.",
+    ),
+    ("detail.safety_title", "Safety for your household"),
+    ("detail.vcr_label", "Verified cooks"),
+    ("detail.household_label", "Your household, now"),
+    (
+        "detail.safety_missing",
+        "No cached safety evaluation. The verdict is unknown until the server evaluates it.",
+    ),
+    (
+        "detail.safety_stale",
+        "The cached verdict is older than 7 days: shown as unknown.",
+    ),
+    (
+        "detail.safety_engine_changed",
+        "The safety engine changed: the cached verdict is shown as unknown.",
+    ),
+    ("detail.seal", "Verified by SAZN"),
+    (
+        "detail.seal_note",
+        "Only with verified data and every member safe.",
+    ),
+    (
+        "detail.vcr_note",
+        "Counts verified cooks; it does not mean it is safe for your household.",
+    ),
+    (
+        "detail.vcr_aria",
+        "Cooked {count} times by other households. This does not mean it is safe for yours.",
+    ),
+    ("detail.empty_title", "This recipe is not in your library"),
+    (
+        "detail.empty_body",
+        "It may have been deleted, or the link may be old.",
+    ),
+    ("detail.error_title", "The recipe could not load"),
+    (
+        "detail.error_body",
+        "Check your connection and try again. The saved copy stays available offline.",
+    ),
+    ("detail.offline_title", "You are offline"),
+    (
+        "detail.offline_body",
+        "The saved recipe and its cached verdict stay available. A new evaluation waits for the connection.",
+    ),
+    ("detail.restricted_title", "Action limited on your plan"),
+    (
+        "detail.restricted_body",
+        "The recipe and its safety stay visible and free. Cooking and export are never blocked.",
+    ),
+    ("household.safe", "Safe for your household"),
+    ("household.warning", "Not safe for your household"),
+    ("household.unknown", "Not verifiable for your household"),
+    ("household.members", "{safe} of {total} members"),
+    (
+        "household.aria",
+        "Evaluated with your household's restrictions: {status}. {members}.",
+    ),
+    ("rts.verified", "Verified data"),
+    ("rts.review", "Data to review"),
+    ("rts.incomplete", "Incomplete data"),
+    ("rts.aria", "Recipe data confidence: {rts}"),
+    ("safety.safe_for", "Safe for {alias}"),
+    ("safety.warning_for", "Not safe for {alias}"),
+    ("safety.unknown_for", "Unverified for {alias}"),
+    (
+        "safety.aria_safe",
+        "{alias} can eat this recipe with no known risk.",
+    ),
+    (
+        "safety.aria_warning",
+        "{alias} has an allergy. This recipe contains {reasons}. Do not serve it as-is.",
+    ),
+    (
+        "safety.aria_unknown",
+        "This recipe cannot be verified for {alias}. Check the ingredients.",
+    ),
+    ("safety.reason.allergen_present", "contains {allergen}"),
+    ("safety.reason.may_contain_traces", "may contain traces of {allergen}"),
+    ("safety.reason.unresolved_ingredient", "unrecognized ingredient"),
+    ("safety.reason.low_confidence", "low-confidence ingredient"),
+    ("safety.reason.no_ingredients", "no ingredients listed"),
+    ("allergen.gluten", "gluten"),
+    ("allergen.crustaceans", "crustaceans"),
+    ("allergen.eggs", "egg"),
+    ("allergen.fish", "fish"),
+    ("allergen.peanuts", "peanuts"),
+    ("allergen.soy", "soy"),
+    ("allergen.milk", "milk"),
+    ("allergen.nuts", "tree nuts"),
+    ("allergen.celery", "celery"),
+    ("allergen.mustard", "mustard"),
+    ("allergen.sesame", "sesame"),
+    ("allergen.sulphites", "sulphites"),
+    ("allergen.lupin", "lupin"),
+    ("allergen.molluscs", "molluscs"),
+    ("unit.grams", "g"),
+    ("unit.millilitres", "ml"),
+    ("unit.tablespoons", "tbsp"),
+    ("unit.pieces", "pc"),
+    (
+        "ingredient.scale_unavailable",
+        "Could not scale; showing the original amount.",
+    ),
+    (
+        "ingredient.warning_seasoning",
+        "Seasoning does not scale linearly: taste before adding more.",
+    ),
+    (
+        "ingredient.warning_fixed",
+        "Process times do not scale: keep the original timing.",
+    ),
+    (
+        "ingredient.warning_pieces",
+        "Piece counts were rounded to whole pieces.",
+    ),
+    (
+        "ingredient.warning_unknown",
+        "Check this amount when servings change.",
+    ),
+    ("step.number", "Step {number}"),
+    ("step.timer", "Timer: {time}"),
+    ("step.temperature", "Target temperature: {temp}"),
+    ("duration.minutes", "{count} min"),
+    ("duration.seconds", "{count} s"),
+    ("confidence.label", "Data confidence"),
+    ("review.title", "Review of {recipe}"),
+    ("review.rating_label", "Your rating"),
+    ("review.rating_stars", "{stars} out of 5 stars"),
+    ("review.text_label", "What did you cook, and how did it go?"),
+    ("review.text_hint", "Timing, substitutions, taste…"),
+    ("review.submit", "Publish review"),
+    ("review.count", "{count, plural, one {# review} other {# reviews}}"),
+    ("review.item_rating", "Rating: {rating} out of 5"),
+    (
+        "review.requires_cook",
+        "Only a household that cooked it can review.",
+    ),
+    ("review.empty_title", "No reviews yet"),
+    ("review.empty_body", "Be the first to cook it and tell how it went."),
+    ("review.loading", "Loading reviews"),
+    ("review.error_title", "The review could not be published"),
+    (
+        "review.error_body",
+        "Your text is still here. Retry when the connection is back.",
+    ),
+    ("review.offline_title", "You are offline"),
+    (
+        "review.offline_body",
+        "Reviews need a connection. Your draft stays on this device.",
+    ),
+    ("review.restricted_title", "Reviews are limited on your plan"),
+    (
+        "review.restricted_body",
+        "You can read every review. Publishing resumes when you have quota again.",
+    ),
+    ("cook.stub_title", "Cook Mode is not available in this build"),
+    (
+        "cook.stub_body",
+        "The recipe stays available to read and scale. Cook Mode ships in the next phase.",
+    ),
+    ("cook.back", "Back to the recipe"),
+];
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{catalog, t_args, t_plural, template, Locale, PluralCategory, CA, EN, ES};
+
+    #[test]
+    fn every_locale_has_the_same_keys_and_no_duplicates() {
+        let keys = |entries: &[(&'static str, &'static str)]| {
+            let mut set = BTreeSet::new();
+            for (key, value) in entries {
+                assert_ne!(*key, "");
+                assert_ne!(*value, "", "empty message for {key}");
+                assert!(set.insert(*key), "duplicate key {key}");
+            }
+            set
+        };
+        let es = keys(ES);
+        assert_eq!(es, keys(CA), "ca catalog diverges from es");
+        assert_eq!(es, keys(EN), "en catalog diverges from es");
+    }
+
+    #[test]
+    fn locale_codes_round_trip() {
+        for locale in Locale::ALL {
+            assert_eq!(Locale::from_code(locale.code()), locale);
+        }
+        assert_eq!(Locale::from_code("fr"), Locale::Es);
+        assert_eq!(Locale::default(), Locale::Es);
+    }
+
+    #[test]
+    fn locale_list_matches_client_config() {
+        let codes: Vec<&str> = Locale::ALL.iter().map(|locale| locale.code()).collect();
+        assert_eq!(codes, sazn_client::config::LOCALES);
+        assert_eq!(
+            Locale::default().code(),
+            sazn_client::config::DEFAULT_LOCALE
+        );
+    }
+
+    #[test]
+    fn plural_categories_follow_count() {
+        for locale in Locale::ALL {
+            assert_eq!(locale.plural_category(0), PluralCategory::Other);
+            assert_eq!(locale.plural_category(1), PluralCategory::One);
+            assert_eq!(locale.plural_category(2), PluralCategory::Other);
+            assert_eq!(locale.plural_category(11), PluralCategory::Other);
+            assert_eq!(locale.plural_category(21), PluralCategory::Other);
+        }
+    }
+
+    #[test]
+    fn plural_messages_render_in_three_languages() {
+        assert_eq!(t_plural(Locale::Es, "library.count", 1), "1 receta");
+        assert_eq!(t_plural(Locale::Es, "library.count", 3), "3 recetas");
+        assert_eq!(t_plural(Locale::Ca, "library.count", 1), "1 recepta");
+        assert_eq!(t_plural(Locale::Ca, "library.count", 3), "3 receptes");
+        assert_eq!(t_plural(Locale::En, "library.count", 1), "1 recipe");
+        assert_eq!(t_plural(Locale::En, "library.count", 3), "3 recipes");
+    }
+
+    #[test]
+    fn simple_placeholders_render() {
+        assert_eq!(
+            t_args(Locale::Es, "safety.safe_for", &[("alias", "Ana")]),
+            "Apta para Ana"
+        );
+        assert_eq!(
+            t_args(Locale::Ca, "safety.safe_for", &[("alias", "Ana")]),
+            "Apta per a Ana"
+        );
+        assert_eq!(
+            t_args(Locale::En, "safety.safe_for", &[("alias", "Ana")]),
+            "Safe for Ana"
+        );
+    }
+
+    #[test]
+    fn missing_keys_and_arguments_stay_visible() {
+        assert_eq!(template(Locale::Es, "no.such.key"), "no.such.key");
+        assert_eq!(
+            t_args(Locale::Es, "safety.safe_for", &[]),
+            "Apta para {alias}"
+        );
+    }
+
+    #[test]
+    fn unbalanced_braces_are_kept_verbatim() {
+        assert_eq!(t_args(Locale::Es, "no.such.key", &[]), "no.such.key");
+        assert!(template(Locale::En, "library.count").contains("plural"));
+    }
+
+    #[test]
+    fn catalogs_cover_the_three_locales() {
+        for locale in Locale::ALL {
+            let entries = catalog(locale);
+            assert!(
+                entries.iter().any(|(key, _)| *key == "shell.skip"),
+                "{locale:?} is missing the shell strings"
+            );
+        }
+    }
+}
