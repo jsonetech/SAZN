@@ -1,17 +1,18 @@
 # STATE
 
-- Fase actual: R4 (completa, pendiente de commit) | Última verificación: 2026-12-19
+- Fase actual: R5 (completa, pendiente de commit) | Última verificación: 2026-12-19
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
   - R2: `sazn-core::quant` (`ConfidenceBp`, `CentiStars`, `Quantity`, `MicroUsd`, `DeciCelsius`, `Seconds`, `MilliUnit`, `EpochSecs`, `EpochMs`) con 40 fixtures, round-trip serde y `canonical_strict` sobre un payload de prueba
   - R3: `sazn-core` con módulos `error`, `ids`, `num`, `quantity`, `scale`, `units`, `normalize`, `detectors`; 51 tests con fixtures es/ca/en y proptest
   - R4: `sazn-kkg` con 613 ingredientes, 2014 sinónimos es/ca/en, los 14 alérgenos EU y `resolve`/`allergens_of`; 14 tests
+  - R5: `sazn-safety` con motor server-side (regla dorada), Sanity, HCS diagnóstico y RTS; 25 tests (24 unitarios + tabla dorada de 12 casos)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R4; siguiente: R5 (`sazn-safety`: motor server-side + Sanity + HCS + RTS)
+  - Commit de R5; siguiente: R6 (`sazn-server`: Axum + OIDC + sqlx + rate limit + SSRF + PolicyEngine + créditos)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
   - ADR-0006 fuente de `nexus-acp` (humano; bloquea R8)

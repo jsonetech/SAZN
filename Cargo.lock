@@ -391,6 +391,12 @@ version = "0.1.0"
 [[package]]
 name = "sazn-safety"
 version = "0.1.0"
+dependencies = [
+ "sazn-core",
+ "sazn-kkg",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "sazn-server"

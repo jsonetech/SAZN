@@ -9,6 +9,15 @@ authors.workspace = true
 description = "Deterministic SAZN food-safety engine, HCS, Sanity and RTS (no_std + alloc)."
 
 [dependencies]
+# Declared directly (not inherited): edition 2021 ignores
+# `default-features = false` on workspace deps, and this crate is no_std.
+sazn-core = { path = "../sazn-core", version = "0.1" }
+sazn-kkg = { path = "../sazn-kkg", version = "0.1" }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+
+[dev-dependencies]
+# Tests run on the host with std, so they may inherit workspace deps.
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
