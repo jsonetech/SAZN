@@ -6,4 +6,14 @@
 
 extern crate alloc;
 
-pub mod quant;
+pub mod detectors;
+pub mod error;
+pub mod ids;
+pub mod normalize;
+pub mod num;
+mod quant;
+pub mod quantity;
+pub mod scale;
+pub mod units;
+
+pub use error::CoreError;

@@ -57,3 +57,8 @@ ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflic
 - **Decisión:** allowlist explícita (MIT, Apache-2.0, BSD, ISC, Unicode-3.0, Zlib, CC0, MPL-2.0, Unlicense), `wildcards = "deny"` y registro/git desconocidos denegados.
 - **Consecuencias:** toda licencia nueva requiere entrada aquí y justificación; coincidencias no usadas avisan pero no fallan.
 
+## ADR-0012 — Desviaciones de API de R3 respecto del bosquejo de SAFETY.md
+- **Contexto:** el bosquejo usa división entera con `/` y casts `as` (prohibidos por los lints del workspace: `integer_division`, `cast_possible_truncation`) y campos públicos en `Quantity`.
+- **Decisión:** conservar la API y semántica documentadas con campos privados, `Quantity::new -> Result<Self, CoreError>`, `checked_mul`/`checked_div` en lugar de `mul`/`div`, `div_euclid` sobre magnitudes no negativas, y conversión de µl a cucharadas a 15 ml por cucharada en `round_culinary`.
+- **Consecuencias:** los llamadores se adaptan; el contrato observable no cambia.
+

@@ -8,6 +8,8 @@ use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::CoreError;
+
 /// Error produced when an exact integer violates its documented range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuantError {
@@ -42,6 +44,27 @@ impl ConfidenceBp {
 
     /// Maximum representable confidence (100 %).
     pub const MAX: u16 = 10_000;
+
+    /// No confidence at all; the same value as [`Self::ZERO`].
+    pub const UNKNOWN: Self = Self::ZERO;
+
+    /// Full confidence, as a user edit provides.
+    pub const CERTAIN: Self = Self(10_000);
+
+    /// Safety threshold: below it a verdict can never be `Safe`.
+    pub const THRESHOLD: u16 = 7000;
+
+    /// Whether the confidence reaches the safety threshold.
+    #[must_use]
+    pub const fn is_verified(self) -> bool {
+        self.0 >= Self::THRESHOLD
+    }
+
+    /// Subtracts basis points, saturating at zero.
+    #[must_use]
+    pub const fn sub_bp(self, delta: u16) -> Self {
+        Self(self.0.saturating_sub(delta))
+    }
 
     /// Creates a confidence, rejecting values above 100 %.
     ///
@@ -128,17 +151,18 @@ impl Quantity {
 
     /// Creates a reduced quantity; the sign lives in the numerator.
     ///
-    /// Returns `None` when `den` is zero.
-    #[must_use]
-    pub fn new(num: i64, den: u32) -> Option<Self> {
+    /// # Errors
+    /// Returns [`CoreError::ZeroDenominator`] when `den` is zero.
+    pub fn new(num: i64, den: u32) -> Result<Self, CoreError> {
         if den == 0 {
-            return None;
+            return Err(CoreError::ZeroDenominator);
         }
         let divisor = gcd_u64(u64::from(den), num.unsigned_abs());
-        let den = u32::try_from(u64::from(den).div_euclid(divisor)).ok()?;
+        let den =
+            u32::try_from(u64::from(den).div_euclid(divisor)).map_err(|_| CoreError::Overflow)?;
         // `divisor` divides `num`, so euclidean and truncating division agree.
-        let num = num.div_euclid(i64::try_from(divisor).ok()?);
-        Some(Self { num, den })
+        let num = num.div_euclid(i64::try_from(divisor).map_err(|_| CoreError::Overflow)?);
+        Ok(Self { num, den })
     }
 
     /// Numerator of the reduced fraction.
@@ -152,13 +176,65 @@ impl Quantity {
     pub const fn den(self) -> u32 {
         self.den
     }
+
+    /// A whole number as an exact quantity.
+    #[must_use]
+    pub const fn whole(value: i64) -> Self {
+        Self { num: value, den: 1 }
+    }
+
+    /// Exact product of two quantities, reduced.
+    ///
+    /// # Errors
+    /// Returns [`CoreError::Overflow`] when the result does not fit.
+    pub fn checked_mul(self, other: Self) -> Result<Self, CoreError> {
+        let num = i128::from(self.num) * i128::from(other.num);
+        let den = i128::from(self.den) * i128::from(other.den);
+        let divisor = gcd_i128(num.unsigned_abs(), den.unsigned_abs());
+        // `divisor` divides both values, so euclidean and truncating division agree.
+        let num = i64::try_from(num.div_euclid(divisor)).map_err(|_| CoreError::Overflow)?;
+        let den = u32::try_from(den.div_euclid(divisor)).map_err(|_| CoreError::Overflow)?;
+        Ok(Self { num, den })
+    }
+
+    /// Value in thousandths, rounded half away from zero.
+    #[must_use]
+    pub fn milli(self) -> i64 {
+        let milli = div_round_i128(i128::from(self.num) * 1000, i128::from(self.den));
+        i64::try_from(milli).unwrap_or(if milli < 0 { i64::MIN } else { i64::MAX })
+    }
+}
+
+impl Quantity {
+    /// Divides by another quantity.
+    ///
+    /// # Errors
+    /// Returns [`CoreError::ZeroDenominator`] when `other` is zero and
+    /// [`CoreError::Overflow`] when the result is not representable.
+    pub fn checked_div(self, other: Self) -> Result<Self, CoreError> {
+        if other.num == 0 {
+            return Err(CoreError::ZeroDenominator);
+        }
+        let den = u32::try_from(other.num.unsigned_abs()).map_err(|_| CoreError::Overflow)?;
+        let sign = other.num.signum();
+        let reciprocal = Self::new(i64::from(other.den) * sign, den)?;
+        self.checked_mul(reciprocal)
+    }
+
+    /// Internal unchecked constructor for compile-time constants.
+    ///
+    /// Callers must pass an already reduced fraction with a non-zero
+    /// denominator.
+    pub(crate) const fn from_parts(num: i64, den: u32) -> Self {
+        Self { num, den }
+    }
 }
 
 impl TryFrom<QuantityRaw> for Quantity {
-    type Error = QuantError;
+    type Error = CoreError;
 
     fn try_from(raw: QuantityRaw) -> Result<Self, Self::Error> {
-        Self::new(raw.num, raw.den).ok_or(QuantError::ZeroDenominator)
+        Self::new(raw.num, raw.den)
     }
 }
 
@@ -186,6 +262,36 @@ fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
         b = remainder;
     }
     a
+}
+
+/// Euclidean greatest common divisor for 128-bit magnitudes.
+fn gcd_i128(mut a: u128, mut b: u128) -> i128 {
+    while b != 0 {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    i128::try_from(a).unwrap_or(1)
+}
+
+/// Rounds `n / d` half away from zero; a zero denominator yields zero.
+pub(crate) fn div_round_i128(n: i128, d: i128) -> i128 {
+    if d == 0 {
+        return 0;
+    }
+    let divisor = d.unsigned_abs();
+    let Some(sum) = n.unsigned_abs().checked_add(divisor.div_euclid(2)) else {
+        return 0;
+    };
+    let rounded = sum.div_euclid(divisor);
+    let Ok(rounded) = i128::try_from(rounded) else {
+        return 0;
+    };
+    if (n < 0) == (d < 0) {
+        rounded
+    } else {
+        -rounded
+    }
 }
 
 /// Defines a plain scaled-integer newtype with no invariant beyond its width.
@@ -316,8 +422,8 @@ mod tests {
 
     fn quantity(num: i64, den: u32) -> Quantity {
         match Quantity::new(num, den) {
-            Some(quantity) => quantity,
-            None => unreachable!("valid quantity fixture"),
+            Ok(quantity) => quantity,
+            Err(_) => unreachable!("valid quantity fixture"),
         }
     }
 
@@ -366,7 +472,7 @@ mod tests {
     fn quantity_fixtures_hold() {
         for &(num, den, expected) in QUANTITY_FIXTURES {
             assert_eq!(
-                Quantity::new(num, den).map(|q| (q.num(), q.den())),
+                Quantity::new(num, den).map(|q| (q.num(), q.den())).ok(),
                 expected,
                 "quantity fixture {num}/{den}"
             );
