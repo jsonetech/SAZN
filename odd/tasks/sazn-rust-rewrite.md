@@ -18,9 +18,9 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - TDD mode: off (no project/session TDD configuration exists yet); runner `cargo test`. Functional checks are still mandatory.
 
 ## Tasks (stable IDs)
-- [ ] T01 - R0: licenses, folder `/docs` complete, workspace skeleton, local CI; `cargo check --workspace` passes.
-- [ ] T02 - R1: `xtask arch` with the 7 rules; empty `no_std` `sazn-core`; gate passes; core builds to wasm32.
-- [ ] T03 - R2: quantization types (`ConfidenceBp`, `Quantity`, `MicroUsd`, `CentiStars`, `DeciCelsius`, `MilliUnit`, `Seconds`, `EpochSecs`, `EpochMs`) with >= 40 fixtures.
+- [x] T01 - R0: licenses, folder `/docs` complete, workspace skeleton, local CI; `cargo check --workspace` passes.
+- [x] T02 - R1: `xtask arch` with the 7 rules; empty `no_std` `sazn-core`; gate passes; core builds to wasm32.
+- [x] T03 - R2: quantization types (`ConfidenceBp`, `Quantity`, `MicroUsd`, `CentiStars`, `DeciCelsius`, `MilliUnit`, `Seconds`, `EpochSecs`, `EpochMs`) with >= 40 fixtures.
 - [ ] T04 - R3: `sazn-core` normalizer, scaling, units, detectors with >= 30 realistic fixtures + proptest.
 - [ ] T05 - R4: `sazn-kkg` ontology >= 600 ingredients + 14 EU allergens; `canonical_id` resolves or returns `None`.
 - [ ] T06 - R5: `sazn-safety` server-side engine + Sanity + HCS diagnostic + RTS; coverage >= 90% on critical lines.
@@ -51,6 +51,9 @@ Every task closes only when its phase gate passes:
 
 ## Progress
 - 2026-12-19: feature document created. Starting T01 (R0).
+- 2026-12-19: T01 (R0) done and committed (0a05bd3); six DoD commands pass.
+- 2026-12-19: T02 (R1) verified green: arch gate passes, core builds to wasm32.
+- 2026-12-19: T03 (R2) done: `quant` module with 40 fixtures, serde invariants and canonical payload check; all tests pass; `ci: OK`.
 
 ## Next step
-T01 - create workspace skeleton and local CI.
+T04 - R3: normalizer, scaling, units, detectors with >= 30 realistic fixtures + proptest.
