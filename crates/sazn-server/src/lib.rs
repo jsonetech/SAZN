@@ -1,4 +1,20 @@
 //! SAZN server library: Axum HTTP API, orchestration and policy enforcement.
 //!
-//! Server-side only. Client crates must never depend on this crate.
+//! Server-side only. Client crates must never depend on this crate: the
+//! architecture gate (`xtask arch`, rule 2) treats it as part of the moat.
 #![forbid(unsafe_code)]
+
+pub mod auth;
+pub mod config;
+pub mod credits;
+pub mod db;
+pub mod error;
+pub mod handlers;
+pub mod health;
+pub mod layers;
+pub mod policy;
+pub mod realtime;
+pub mod router;
+pub mod ssrf;
+pub mod state;
+pub mod telemetry;

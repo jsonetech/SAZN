@@ -1,0 +1,395 @@
+//! Axum router assembly and HTTP-layer configuration.
+//!
+//! Layers, outermost first: request id, rate limit, tracing, timeout, body
+//! limit, request-id propagation. The body limit and timeout values come from
+//! [`crate::config::AppConfig`].
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::header::HeaderName;
+use axum::http::Request;
+use axum::middleware;
+use axum::routing::{get, post};
+use axum::Router;
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::request_id::{
+    MakeRequestId, PropagateRequestIdLayer, RequestId, SetRequestIdLayer,
+};
+use tower_http::timeout::TimeoutLayer;
+use tower_http::trace::TraceLayer;
+
+use crate::handlers;
+use crate::health;
+use crate::layers::rate_limit::rate_limit_middleware;
+use crate::state::AppState;
+
+/// Header carrying the correlation id.
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// Generates a UUID v4 request id.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MakeUuid;
+
+impl MakeRequestId for MakeUuid {
+    fn make_request_id<B>(&mut self, _request: &Request<B>) -> Option<RequestId> {
+        let id = uuid::Uuid::new_v4();
+        axum::http::HeaderValue::from_str(&id.to_string())
+            .ok()
+            .map(RequestId::new)
+    }
+}
+
+/// Builds the application router with every layer applied.
+pub fn router(state: Arc<AppState>) -> Router {
+    let request_id_header = HeaderName::from_static(REQUEST_ID_HEADER);
+    let propagate_header = request_id_header.clone();
+    let body_limit = state.config.request_body_limit_bytes;
+    let timeout = Duration::from_secs(state.config.request_timeout_secs);
+
+    let routes = Router::new()
+        .route("/health", get(health::liveness))
+        .route("/health/ready", get(health::readiness))
+        .route("/api/entitlements", get(handlers::entitlements))
+        .route("/api/usage", get(handlers::usage))
+        .route("/api/safety/evaluate", post(handlers::safety_evaluate))
+        .route("/api/import/url", post(handlers::import_url))
+        .route(
+            "/api/shopping/{list_id}/events",
+            get(handlers::shopping_events),
+        )
+        .with_state(state.clone());
+
+    routes
+        // Applied inside-out: the last call is the outermost layer.
+        .layer(PropagateRequestIdLayer::new(propagate_header))
+        .layer(RequestBodyLimitLayer::new(body_limit))
+        .layer(TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            timeout,
+        ))
+        .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn_with_state(state, rate_limit_middleware))
+        .layer(SetRequestIdLayer::new(request_id_header, MakeUuid))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::num::NonZeroU32;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request, StatusCode};
+    use axum::response::Response;
+    use axum::Router;
+    use tower::Service;
+
+    use super::router;
+    use crate::auth::{AuthError, TokenVerifier, VerifiedClaims, VerifyFuture};
+    use crate::config::AppConfig;
+    use crate::db;
+    use crate::layers::rate_limit::{RateLimitConfig, RateLimitState};
+    use crate::policy::PolicyEngine;
+    use crate::realtime::{DbEvent, Notifier};
+    use crate::ssrf::{
+        HickoryHostResolver, ReqwestTransport, SafeFetcher, SsrfPolicy, FETCH_TIMEOUT,
+        MAX_BODY_BYTES,
+    };
+    use crate::state::AppState;
+
+    const UNREACHABLE: &str = "postgres://sazn:secret@127.0.0.1:1/sazn";
+    const LIST_ID: &str = "8f14e45f-ceea-467f-8d1a-1b2c3d4e5f60";
+
+    struct FakeVerifier {
+        fail: bool,
+    }
+
+    impl TokenVerifier for FakeVerifier {
+        fn verify<'a>(&'a self, token: &'a str) -> VerifyFuture<'a> {
+            let fail = self.fail;
+            Box::pin(async move {
+                if fail || token.is_empty() {
+                    return Err(AuthError::InvalidToken("fixture".to_owned()));
+                }
+                Ok(VerifiedClaims {
+                    subject: "user-1".to_owned(),
+                })
+            })
+        }
+    }
+
+    fn permissive_rate_limit() -> RateLimitConfig {
+        RateLimitConfig {
+            requests_per_second: NonZeroU32::new(1_000).unwrap_or(NonZeroU32::MIN),
+            burst: NonZeroU32::new(1_000).unwrap_or(NonZeroU32::MIN),
+        }
+    }
+
+    fn test_state(
+        auth: Option<Arc<dyn TokenVerifier>>,
+        window_ms: u64,
+        rate_limit: RateLimitConfig,
+    ) -> Result<Arc<AppState>, Box<dyn Error>> {
+        let config = AppConfig {
+            sse_batch_window_ms: window_ms,
+            db_acquire_timeout_ms: 100,
+            rate_limit,
+            ..AppConfig::default()
+        };
+        let db = db::lazy_pool(UNREACHABLE, Duration::from_millis(100))?;
+        Ok(Arc::new(AppState {
+            db,
+            policy: Arc::new(PolicyEngine::new()),
+            auth,
+            realtime: Notifier::new(16),
+            rate_limit: RateLimitState::new(config.rate_limit),
+            fetcher: Arc::new(SafeFetcher::new(
+                SsrfPolicy::standard(),
+                HickoryHostResolver::from_system()?,
+                ReqwestTransport::new(FETCH_TIMEOUT, MAX_BODY_BYTES),
+            )),
+            config,
+        }))
+    }
+
+    fn verifier(fail: bool) -> Arc<dyn TokenVerifier> {
+        Arc::new(FakeVerifier { fail })
+    }
+
+    async fn send(app: &mut Router, request: Request<Body>) -> Response {
+        match std::future::poll_fn(|cx| <Router as Service<Request<Body>>>::poll_ready(app, cx))
+            .await
+        {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+        match app.call(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        }
+    }
+
+    fn get(path: &str) -> Result<Request<Body>, Box<dyn Error>> {
+        Ok(Request::builder().uri(path).body(Body::empty())?)
+    }
+
+    fn bearer(mut request: Request<Body>) -> Request<Body> {
+        request.headers_mut().insert(
+            header::AUTHORIZATION,
+            header::HeaderValue::from_static("Bearer test-token"),
+        );
+        request
+    }
+
+    fn post_json(path: &str, body: &str) -> Result<Request<Body>, Box<dyn Error>> {
+        Ok(Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, body.len())
+            .body(Body::from(body.to_owned()))?)
+    }
+
+    async fn body_string(response: Response) -> Result<String, Box<dyn Error>> {
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await?;
+        Ok(String::from_utf8(bytes.to_vec())?)
+    }
+
+    fn header(response: &Response, name: header::HeaderName) -> String {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn health_is_public_and_gets_a_request_id() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(None, 50, permissive_rate_limit())?);
+        let response = send(&mut app, get("/health")?).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            header(&response, header::HeaderName::from_static("x-request-id")).len(),
+            36
+        );
+        assert!(body_string(response).await?.contains("ok"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ready_without_database_is_503() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(None, 50, permissive_rate_limit())?);
+        let response = send(&mut app, get("/health/ready")?).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn protected_route_without_token_is_401() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let response = send(&mut app, get("/api/entitlements")?).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            header(&response, header::CONTENT_TYPE),
+            "application/problem+json"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auth_not_configured_fails_closed() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(None, 50, permissive_rate_limit())?);
+        let response = send(&mut app, bearer(get("/api/entitlements")?)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response).await?.contains("AUTH_UNAVAILABLE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_token_is_401() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(true)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let response = send(&mut app, bearer(get("/api/entitlements")?)).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn authenticated_without_database_is_503() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let response = send(&mut app, bearer(get("/api/entitlements")?)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shopping_events_streams_a_notification() -> Result<(), Box<dyn Error>> {
+        let state = test_state(Some(verifier(false)), 100, permissive_rate_limit())?;
+        let notifier = state.realtime.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = notifier.publish(DbEvent {
+                channel: format!("shopping_{LIST_ID}"),
+                payload: "{\"rev\":2}".to_owned(),
+            });
+        });
+        let mut app = router(state);
+        let response = send(
+            &mut app,
+            bearer(get(&format!("/api/shopping/{LIST_ID}/events"))?),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(header(&response, header::CONTENT_TYPE), "text/event-stream");
+        let body = body_string(response).await?;
+        assert!(body.contains("event: shopping"));
+        assert!(body.contains("{\"rev\":2}"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shopping_events_rejects_non_uuid() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let response = send(&mut app, bearer(get("/api/shopping/not-a-uuid/events")?)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn import_url_rejects_http_before_the_database() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/import/url",
+            "{\"url\":\"http://example.com/recipe\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_string(response).await?;
+        assert!(body.contains("SSRF_BLOCKED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn safety_evaluate_is_authenticated_but_never_entitlement_gated(
+    ) -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/safety/evaluate",
+            &format!("{{\"recipe_id\":\"{LIST_ID}\"}}"),
+        )?);
+        let response = send(&mut app, request).await;
+        // Reaches the database (503) rather than a 403: RS-09.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rate_limit_returns_429_with_retry_after() -> Result<(), Box<dyn Error>> {
+        let tight = RateLimitConfig {
+            requests_per_second: NonZeroU32::new(1).unwrap_or(NonZeroU32::MIN),
+            burst: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
+        };
+        let mut app = router(test_state(None, 50, tight)?);
+        assert_eq!(
+            send(&mut app, get("/health")?).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(&mut app, get("/health")?).await.status(),
+            StatusCode::OK
+        );
+        let response = send(&mut app, get("/health")?).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_ne!(header(&response, header::RETRY_AFTER), "");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_413() -> Result<(), Box<dyn Error>> {
+        let state = test_state(Some(verifier(false)), 50, permissive_rate_limit())?;
+        let config = AppConfig {
+            request_body_limit_bytes: 64,
+            ..state.config.clone()
+        };
+        let state = Arc::new(AppState {
+            db: state.db.clone(),
+            config,
+            policy: Arc::clone(&state.policy),
+            auth: Some(verifier(false)),
+            realtime: Notifier::new(16),
+            rate_limit: RateLimitState::new(permissive_rate_limit()),
+            fetcher: Arc::clone(&state.fetcher),
+        });
+        let mut app = router(state);
+        let body = format!("{{\"url\":\"https://example.com/{}\"}}", "a".repeat(200));
+        let response = send(&mut app, bearer(post_json("/api/import/url", &body)?)).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        Ok(())
+    }
+}

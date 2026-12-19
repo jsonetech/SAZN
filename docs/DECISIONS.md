@@ -62,3 +62,8 @@ ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflic
 - **Decisión:** conservar la API y semántica documentadas con campos privados, `Quantity::new -> Result<Self, CoreError>`, `checked_mul`/`checked_div` en lugar de `mul`/`div`, `div_euclid` sobre magnitudes no negativas, y conversión de µl a cucharadas a 15 ml por cucharada en `round_culinary`.
 - **Consecuencias:** los llamadores se adaptan; el contrato observable no cambia.
 
+## ADR-0013 - Licencia CDLA-Permissive-2.0 de `webpki-roots`
+- **Contexto:** `cargo deny` falla en R6 porque `webpki-roots` (cadena TLS de `sqlx`/`reqwest`) usa CDLA-Permissive-2.0, una licencia permisiva de datos que no estaba en la allowlist.
+- **Decisión:** agregar `CDLA-Permissive-2.0` a `[licenses].allow` en `deny.toml`; es permisiva y compatible con los objetivos del proyecto.
+- **Consecuencias:** la allowlist crece solo para esta dependencia de TLS; toda licencia nueva sigue requiriendo entrada aquí.
+

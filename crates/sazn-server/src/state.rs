@@ -1,0 +1,46 @@
+//! Shared application state handed to every handler.
+
+use std::sync::Arc;
+
+use sqlx::PgPool;
+
+use crate::auth::TokenVerifier;
+use crate::config::AppConfig;
+use crate::layers::rate_limit::RateLimitState;
+use crate::policy::PolicyEngine;
+use crate::realtime::Notifier;
+use crate::ssrf::{HickoryHostResolver, ReqwestTransport, SafeFetcher};
+
+/// Concrete SSRF-guarded fetcher used by the router.
+pub type AppFetcher = SafeFetcher<HickoryHostResolver, ReqwestTransport>;
+
+/// Everything a handler may need, shared behind an `Arc`.
+pub struct AppState {
+    /// Postgres pool.
+    pub db: PgPool,
+    /// Loaded configuration.
+    pub config: AppConfig,
+    /// Authorization policy.
+    pub policy: Arc<PolicyEngine>,
+    /// Token verifier. Absent when OIDC is not configured: protected routes
+    /// then fail closed with `503`.
+    pub auth: Option<Arc<dyn TokenVerifier>>,
+    /// Realtime `LISTEN`/`NOTIFY` bridge.
+    pub realtime: Notifier,
+    /// Per-client rate limiter.
+    pub rate_limit: RateLimitState,
+    /// SSRF-guarded outbound fetcher.
+    pub fetcher: Arc<AppFetcher>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppState;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn app_state_is_shareable_across_tasks() {
+        assert_send_sync::<std::sync::Arc<AppState>>();
+    }
+}
