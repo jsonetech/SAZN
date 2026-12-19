@@ -11,7 +11,7 @@ pub mod store;
 pub mod timer;
 pub mod wake_lock;
 
-pub use safety::CookSafety;
+pub use safety::{CookSafety, OfflineSafety};
 pub use session::{
     CookSession, TEXT_SIZE_DEFAULT_PX, TEXT_SIZE_MAX_PX, TEXT_SIZE_MIN_PX, TEXT_SIZE_STEP_PX,
 };

@@ -3,7 +3,11 @@
 //! They assert rendered markup: localized strings in es/ca/en, the six UI
 //! states, and the ARIA semantics axe would check (roles, names, labels).
 
+use std::sync::Arc;
+
 use leptos::prelude::*;
+use sazn_client::store::MemoryVerdictStore;
+use sazn_client::verdict::VerdictVerifier;
 use sazn_core::ids::RecipeId;
 use sazn_core::num::{CentiStars, ConfidenceBp, Seconds};
 use sazn_core::quantity::Culinary;
@@ -15,7 +19,7 @@ use sazn_proto::{
 };
 
 use sazn_web::app::PageData;
-use sazn_web::cook::{CookSafety, CookSession};
+use sazn_web::cook::{CookSafety, CookSession, OfflineSafety};
 use sazn_web::i18n::Locale;
 use sazn_web::screens::{CookModeScreen, LibraryScreen, RecipeDetailScreen, ReviewScreen};
 use sazn_web::ssr::render_page;
@@ -705,6 +709,33 @@ fn cook_safety_pill_is_persistent_non_blocking_and_never_color_only() {
     for forbidden in ["Ver planes", "paywall", "modal"] {
         assert!(!html.contains(forbidden), "{forbidden}: {html}");
     }
+}
+
+#[test]
+fn cook_pill_downgrades_an_unverifiable_cache_to_unknown() {
+    // The recipe prop says Warning, but with offline verification active and
+    // nothing cached the pill must show Unknown, never the unverified status.
+    let offline = OfflineSafety {
+        verifier: VerdictVerifier::new([7; 32], "1.0.0"),
+        store: Arc::new(MemoryVerdictStore::new()),
+    };
+    let html = render(Locale::Es, || {
+        view! {
+            <CookModeScreen
+                state=ScreenState::Content
+                session=cook_session()
+                steps=cook_steps()
+                ingredients=cook_ingredients()
+                safety=cook_safety()
+                now_epoch_s=1_700_000_000
+                offline=offline
+            />
+        }
+    });
+    assert!(html.contains("data-testid=\"cook-safety-pill\""), "{html}");
+    assert!(html.contains("No verificable para tu hogar"), "{html}");
+    assert!(html.contains("data-status=\"unknown\""), "{html}");
+    assert!(!html.contains("No segura para tu hogar"), "{html}");
 }
 
 #[test]

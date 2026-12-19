@@ -30,7 +30,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T10 - R9: AI capabilities + registry + guards + evals.
 - [x] T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.
 - [x] T12 - R11: Cook Mode web with multiple timers, wake lock, offline, resumable session.
-- [ ] T13 - R12: offline client verification + third-party bundle.
+- [x] T13 - R12: offline client verification + third-party bundle.
 - [ ] T14 - R13: hardening: export, account deletion, performance, a11y, WASM audit.
 
 ## Route per task
@@ -63,6 +63,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-19: T10 (R9) done via delegated writer: `sazn-server::ai` with capability registry (parse_recipe_from_html/text), guards (input caps, 20 s/60 s timeouts, retries 1, MicroUsd budget), strict output schema, prompt-injection isolation and eval harness on 12 golden recipes; AI confidence enforced by `sazn-safety::verify_evidence` (7000..=8500 with evidence, <= 4000 without); 290 tests workspace-wide; `ci: OK`; KKG gap 'ous' and 12-vs-200 golden set tracked as debt.
 - 2026-12-19: T11 (R10) done via delegated writer: `sazn-proto` verdict/recipe DTOs, `sazn-client::config` and `sazn-web` (Leptos 0.7 design system from DESIGN.md tokens, shell with skip link and language/theme switchers, es/ca/en catalogs with ICU plurals, library/detail/review screens, six states, Cook Mode stub); 56 new tests (346 workspace-wide); `ci: OK`; hydrate build compiles to wasm32; Playwright/axe, server wiring, token/DOM lints and insta snapshots pending; BSL-1.0 allowed (ADR-0014).
 - 2026-12-19: T12 (R11) done via delegated writer: Cook Mode web (always-on screen, concurrent timers with absolute `ends_at_epoch_s` and sticky `aria-live="assertive"` bar, persistent non-blocking safety pill, wake lock with graceful fallback, resumable offline session behind `CookSessionStore` with memory store in tests, 24-40 px text scale, 64 px targets); 32 new tests (378 workspace-wide); `ci: OK`; `rexie` IndexedDB not wired (crate unavailable offline), real-browser E2E pending.
+- 2026-12-19: T13 (R12) done via delegated writer: `sazn-client` offline verdict verification (`VerdictStore` behind a trait, embedded pubkey key-id check, signed-receipt verification, engine-version mismatch and 7-day staleness downgrade to Unknown) + third-party bundle CLI `sazn-verify` in `sazn-receipt` with integration tests spawning the binary; Cook Mode pill shows the verified cache only; 22 new tests (400 workspace-wide); `ci: OK`; `rexie` IndexedDB backend and real-browser E2E pending.
 
 ## Next step
-T13 - R12: offline client verification + third-party bundle.
+T14 - R13: hardening: export, account deletion, performance, a11y, WASM audit.

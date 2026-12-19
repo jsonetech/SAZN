@@ -4,6 +4,11 @@
 //! server (or a verified cache) already produced, so the persistent pill can
 //! show status, reasons and freshness without ever blocking the cook.
 
+use std::sync::Arc;
+
+use sazn_client::store::VerdictStore;
+use sazn_client::verdict::{CachedVerdict, VerdictVerifier};
+use sazn_core::ids::RecipeId;
 use sazn_proto::{HouseholdSafety, SafetyEvaluation, SafetyReason, SafetyStatus, VerdictFreshness};
 
 /// Safety shown by the persistent Cook Mode pill.
@@ -39,6 +44,36 @@ impl CookSafety {
         }
     }
 
+    /// Builds the pill data from an offline cache check.
+    ///
+    /// Only a verified verdict keeps its status, and it is marked fresh
+    /// because the check just proved signature, engine version and age.
+    /// Stale, invalid or absent caches display `Unknown`; nothing here can
+    /// upgrade a verdict to `Safe`.
+    #[must_use]
+    pub fn from_check(check: &CachedVerdict) -> Self {
+        match check {
+            CachedVerdict::Verified { evaluation, .. } => {
+                let mut reasons = Vec::new();
+                for member in &evaluation.by_member {
+                    if member.status != SafetyStatus::Safe {
+                        reasons.extend(member.reasons.iter().cloned());
+                    }
+                }
+                Self {
+                    status: evaluation.household_status(),
+                    reasons,
+                    freshness: VerdictFreshness::Fresh,
+                }
+            }
+            CachedVerdict::Stale | CachedVerdict::Invalid | CachedVerdict::Absent => Self {
+                status: SafetyStatus::Unknown,
+                reasons: Vec::new(),
+                freshness: VerdictFreshness::Stale,
+            },
+        }
+    }
+
     /// Status allowed on screen: stale or engine-changed verdicts display as
     /// `Unknown`. Never upgrades a verdict.
     #[must_use]
@@ -47,6 +82,24 @@ impl CookSafety {
             VerdictFreshness::Fresh => self.status,
             VerdictFreshness::Stale | VerdictFreshness::EngineChanged => SafetyStatus::Unknown,
         }
+    }
+}
+
+/// Inputs to verify a cached verdict on the Cook Mode screen: the embedded
+/// trusted key with the running engine version, and the local verdict store.
+pub struct OfflineSafety {
+    /// Embedded key and engine version used to check cached verdicts.
+    pub verifier: VerdictVerifier,
+    /// Local store of signed verdicts (`IndexedDB` in the browser).
+    pub store: Arc<dyn VerdictStore>,
+}
+
+impl OfflineSafety {
+    /// Checks the cached verdict of `recipe_id` at `now_epoch_s`.
+    #[must_use]
+    pub fn check(&self, recipe_id: RecipeId, now_epoch_s: i64) -> CachedVerdict {
+        self.verifier
+            .check_stored(self.store.as_ref(), recipe_id, now_epoch_s)
     }
 }
 
@@ -59,6 +112,7 @@ mod tests {
     };
 
     use super::CookSafety;
+    use sazn_client::verdict::CachedVerdict;
 
     fn evaluation(status: SafetyStatus, freshness: VerdictFreshness) -> SafetyEvaluation {
         SafetyEvaluation {
@@ -123,5 +177,32 @@ mod tests {
             Some(&evaluation(SafetyStatus::Safe, VerdictFreshness::Fresh)),
         );
         assert_eq!(safety.reasons, Vec::new());
+    }
+
+    #[test]
+    fn a_verified_cache_keeps_its_status_and_marks_it_fresh() {
+        let check = CachedVerdict::Verified {
+            evaluation: evaluation(SafetyStatus::Warning, VerdictFreshness::Stale),
+            age_days: 1,
+        };
+        let safety = CookSafety::from_check(&check);
+        assert_eq!(safety.effective_status(), SafetyStatus::Warning);
+        // The check just proved freshness; the cached display field is ignored.
+        assert_eq!(safety.freshness, VerdictFreshness::Fresh);
+        assert_eq!(safety.reasons.len(), 1);
+    }
+
+    #[test]
+    fn unverified_caches_downgrade_to_unknown() {
+        for check in [
+            CachedVerdict::Stale,
+            CachedVerdict::Invalid,
+            CachedVerdict::Absent,
+        ] {
+            let safety = CookSafety::from_check(&check);
+            assert_eq!(safety.effective_status(), SafetyStatus::Unknown);
+            assert_eq!(safety.freshness, VerdictFreshness::Stale);
+            assert_eq!(safety.reasons, Vec::new());
+        }
     }
 }

@@ -34,7 +34,11 @@ pub use attestation::{
     household_ref, sha256, AttestError, SafetyAttestation, SafetyTally, HASH_LEN,
 };
 pub use bundle::{VerdictBundle, VerificationError, VerifiedVerdict};
+// Re-exported so client crates (the offline WASM verifier) do not need a
+// direct `nexus-acp` dependency to name the envelope, the key id or the
+// signing SPI the receipt helpers already speak.
 pub use merkle::{prove, receipt_leaf, InclusionProof, TreeHead};
+pub use nexus_acp::{compute_kid, ReceiptSigner, SignError, SignedReceipt, GENESIS_PREV_HASH};
 pub use receipt::{
     attestation_from_signed, sign_receipt, verify_signed_receipt, SafetyReceiptPayload,
     SAFETY_EVALUATION_KIND, SIGNATURE_ALG,

@@ -3454,6 +3454,14 @@ dependencies = [
 [[package]]
 name = "sazn-client"
 version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "sazn-core",
+ "sazn-proto",
+ "sazn-receipt",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "sazn-core"

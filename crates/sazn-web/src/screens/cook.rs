@@ -14,7 +14,7 @@ use crate::components::{
     CookModeControls, CookModeExitButton, CookStepView, EmptyState, ErrorState,
     IngredientChecklist, SafetyPersistPill, Skeleton, SkeletonKind, TimerBar, WakeLockNote,
 };
-use crate::cook::safety::CookSafety;
+use crate::cook::safety::{CookSafety, OfflineSafety};
 use crate::cook::session::CookSession;
 use crate::cook::store::CookSessionStore;
 use crate::cook::wake_lock::{self, WakeLockStatus};
@@ -42,6 +42,11 @@ pub fn CookModeScreen(
     /// Local store used to resume and persist; absent on the server render.
     #[prop(optional)]
     store: Option<Arc<dyn CookSessionStore>>,
+    /// Offline verdict verification: embedded key, engine version and local
+    /// store. When present, the safety pill shows the verified cache or
+    /// `Unknown`, never the unverified prop.
+    #[prop(optional)]
+    offline: Option<OfflineSafety>,
 ) -> impl IntoView {
     let recipe_href = format!("/recipe/{}", session.recipe_id.0);
     let session_signal = RwSignal::new(session);
@@ -49,6 +54,14 @@ pub fn CookModeScreen(
     let resumable = RwSignal::new(resumable);
     let wake = RwSignal::new(WakeLockStatus::Pending);
     let total_steps = steps.len();
+
+    let safety = match &offline {
+        Some(offline) => {
+            let checked = offline.check(session_signal.get_untracked().recipe_id, now_epoch_s);
+            CookSafety::from_check(&checked)
+        }
+        None => safety,
+    };
 
     let persist = {
         let store = store.clone();
