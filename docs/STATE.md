@@ -1,16 +1,17 @@
 # STATE
 
-- Fase actual: R3 (completa, pendiente de commit) | Última verificación: 2026-12-19
+- Fase actual: R4 (completa, pendiente de commit) | Última verificación: 2026-12-19
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
   - R2: `sazn-core::quant` (`ConfidenceBp`, `CentiStars`, `Quantity`, `MicroUsd`, `DeciCelsius`, `Seconds`, `MilliUnit`, `EpochSecs`, `EpochMs`) con 40 fixtures, round-trip serde y `canonical_strict` sobre un payload de prueba
   - R3: `sazn-core` con módulos `error`, `ids`, `num`, `quantity`, `scale`, `units`, `normalize`, `detectors`; 51 tests con fixtures es/ca/en y proptest
+  - R4: `sazn-kkg` con 613 ingredientes, 2014 sinónimos es/ca/en, los 14 alérgenos EU y `resolve`/`allergens_of`; 14 tests
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R3; siguiente: R4 (`sazn-kkg` ontology + 14 alérgenos EU)
+  - Commit de R4; siguiente: R5 (`sazn-safety`: motor server-side + Sanity + HCS + RTS)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
   - ADR-0006 fuente de `nexus-acp` (humano; bloquea R8)

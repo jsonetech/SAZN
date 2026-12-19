@@ -22,7 +22,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T02 - R1: `xtask arch` with the 7 rules; empty `no_std` `sazn-core`; gate passes; core builds to wasm32.
 - [x] T03 - R2: quantization types (`ConfidenceBp`, `Quantity`, `MicroUsd`, `CentiStars`, `DeciCelsius`, `MilliUnit`, `Seconds`, `EpochSecs`, `EpochMs`) with >= 40 fixtures.
 - [x] T04 - R3: `sazn-core` normalizer, scaling, units, detectors with >= 30 realistic fixtures + proptest.
-- [ ] T05 - R4: `sazn-kkg` ontology >= 600 ingredients + 14 EU allergens; `canonical_id` resolves or returns `None`.
+- [x] T05 - R4: `sazn-kkg` ontology >= 600 ingredients + 14 EU allergens; `canonical_id` resolves or returns `None`.
 - [ ] T06 - R5: `sazn-safety` server-side engine + Sanity + HCS diagnostic + RTS; coverage >= 90% on critical lines.
 - [ ] T07 - R6: `sazn-server` Axum + OIDC + sqlx + rate limit + SSRF + PolicyEngine + credits ledger.
 - [ ] T08 - R7: structured import (JSON-LD -> microdata) without AI.
@@ -55,6 +55,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-19: T02 (R1) verified green: arch gate passes, core builds to wasm32.
 - 2026-12-19: T03 (R2) done: `quant` module with 40 fixtures, serde invariants and canonical payload check; all tests pass; `ci: OK`.
 - 2026-12-19: T04 (R3) done: `sazn-core` modules error/ids/num/quantity/scale/units/normalize/detectors; 51 tests including es/ca/en detector fixtures and a proptest unit round-trip; six DoD commands pass (`ci: OK`).
+- 2026-12-19: T05 (R4) done via delegated writer: `sazn-kkg` with 613 ingredients, 2014 unique es/ca/en synonyms, 14 EU allergens, conservative `resolve` (exact -> singular/plural -> guarded approximate, else `None`); 14 tests; six DoD commands pass (`ci: OK`).
 
 ## Next step
-T05 - R4: `sazn-kkg` ontology with >= 600 ingredients and the 14 EU allergens; `canonical_id` resolves or returns `None`.
+T06 - R5: `sazn-safety` server-side engine + Sanity + HCS diagnostic + RTS; coverage >= 90% on critical lines.

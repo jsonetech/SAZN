@@ -372,6 +372,9 @@ dependencies = [
 [[package]]
 name = "sazn-kkg"
 version = "0.1.0"
+dependencies = [
+ "sazn-core",
+]
 
 [[package]]
 name = "sazn-nexus"
