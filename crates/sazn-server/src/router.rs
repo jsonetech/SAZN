@@ -151,6 +151,7 @@ mod tests {
                 HickoryHostResolver::from_system()?,
                 ReqwestTransport::new(FETCH_TIMEOUT, MAX_BODY_BYTES),
             )),
+            ai: None,
             config,
         }))
     }
@@ -439,6 +440,7 @@ mod tests {
             realtime: Notifier::new(16),
             rate_limit: RateLimitState::new(permissive_rate_limit()),
             fetcher: Arc::clone(&state.fetcher),
+            ai: None,
         });
         let mut app = router(state);
         let body = format!("{{\"url\":\"https://example.com/{}\"}}", "a".repeat(200));

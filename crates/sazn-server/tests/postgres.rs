@@ -166,6 +166,7 @@ async fn import_text_returns_a_parsed_recipe_through_the_handler() -> Result<(),
             HickoryHostResolver::from_system()?,
             ReqwestTransport::new(FETCH_TIMEOUT, MAX_BODY_BYTES),
         )),
+        ai: None,
     });
     let html = "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\
                 \"name\":\"Tortilla\",\"recipeIngredient\":[\"4 huevos\"],\

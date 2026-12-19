@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::credits::{self, LedgerQueryError};
 use crate::error::AppError;
-use crate::import::{self, ImportedRecipe};
+use crate::import::{self, ImportError, ImportedRecipe};
 use crate::policy::{Capability, Plan, PlanLimits, PolicyDecision, Usage};
 use crate::ssrf::MAX_BODY_BYTES;
 use crate::state::AppState;
@@ -197,7 +197,18 @@ pub async fn import_url(
         // A redirect must not bypass robots.txt for the page actually read.
         import::ensure_robots_allowed(state.fetcher.as_ref(), &document.url).await?;
     }
-    let recipe = import::parse_recipe(&document.body, &document.content_type)?;
+    let recipe = match import::parse_recipe(&document.body, &document.content_type) {
+        Ok(recipe) => recipe,
+        // AI is a fallback for documents without structured data, and only
+        // when a provider is configured.
+        Err(ImportError::NoStructuredData)
+            if state.ai.is_some() && is_ai_importable(&document.content_type) =>
+        {
+            let body = String::from_utf8_lossy(&document.body);
+            import_with_ai(&state, &subject, &body, &document.content_type).await?
+        }
+        Err(error) => return Err(error.into()),
+    };
     Ok(Json(ImportUrlResponse {
         url: document.url.to_string(),
         recipe,
@@ -230,8 +241,65 @@ pub async fn import_text(
         });
     }
     check_import_allowed(&state, &subject).await?;
-    let recipe = import::parse_recipe(request.text.as_bytes(), &content_type)?;
+    let recipe = match import::parse_recipe(request.text.as_bytes(), &content_type) {
+        Ok(recipe) => recipe,
+        Err(ImportError::NoStructuredData)
+            if state.ai.is_some() && is_ai_importable(&content_type) =>
+        {
+            import_with_ai(&state, &subject, &request.text, &content_type).await?
+        }
+        Err(error) => return Err(error.into()),
+    };
     Ok(Json(ImportTextResponse { recipe }))
+}
+
+/// Whether the AI parser can read this MIME type. The deterministic importer's
+/// allowlist is the outer bound; the AI splits markup from plain text.
+fn is_ai_importable(content_type: &str) -> bool {
+    let mime = content_type
+        .split(';')
+        .next()
+        .map_or("", str::trim)
+        .to_ascii_lowercase();
+    matches!(
+        mime.as_str(),
+        "text/html"
+            | "application/xhtml+xml"
+            | "text/plain"
+            | "application/json"
+            | "application/ld+json"
+    )
+}
+
+/// Runs an AI capability for a document without structured data.
+///
+/// The provider is only reached when one is configured: without AI the caller
+/// keeps the deterministic `422`.
+async fn import_with_ai(
+    state: &AppState,
+    subject: &str,
+    text: &str,
+    content_type: &str,
+) -> Result<ImportedRecipe, AppError> {
+    let Some(ai) = state.ai.as_ref() else {
+        return Err(ImportError::NoStructuredData.into());
+    };
+    let plain = content_type.starts_with("text/plain")
+        || content_type.starts_with("application/json")
+        || content_type.starts_with("application/ld+json");
+    let outcome = if plain {
+        ai.parse_recipe_from_text(text).await?
+    } else {
+        ai.parse_recipe_from_html(text).await?
+    };
+    // Every AI spend is observable and attributable (SECURITY.md).
+    tracing::info!(
+        uid = subject,
+        cost_micro_usd = outcome.cost_micro_usd.value(),
+        attempts = outcome.attempts,
+        "AI recipe import completed"
+    );
+    Ok(outcome.recipe.into_imported())
 }
 
 /// Maps a JSON extraction failure, keeping the payload-limit status.

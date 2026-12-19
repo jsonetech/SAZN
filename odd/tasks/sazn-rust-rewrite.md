@@ -27,7 +27,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T07 - R6: `sazn-server` Axum + OIDC + sqlx + rate limit + SSRF + PolicyEngine + credits ledger.
 - [x] T08 - R7: structured import (JSON-LD -> microdata) without AI.
 - [x] T09 - R8: `sazn-nexus` + `sazn-receipt`; receipt emitted, chained and verified (NexusZT endpoint lives outside this repo).
-- [ ] T10 - R9: AI capabilities + registry + guards + evals.
+- [x] T10 - R9: AI capabilities + registry + guards + evals.
 - [ ] T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.
 - [ ] T12 - R11: Cook Mode web with multiple timers, wake lock, offline, resumable session.
 - [ ] T13 - R12: offline client verification + third-party bundle.
@@ -60,6 +60,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-19: T07 (R6) done via delegated writer: `sazn-server` Axum/OIDC/sqlx/rate-limit/SSRF/PolicyEngine/credits; 62 unit tests + 2 DB integration tests skipped without `DATABASE_URL`; `ci: OK` after adding CDLA-Permissive-2.0 to deny.toml (ADR-0013); Testcontainers and signed OIDC golden token pending.
 - 2026-12-19: T08 (R7) done via delegated writer: `sazn-server::import` with JSON-LD (schema.org, @graph, HowToStep flattening) then microdata fallback, robots.txt (RFC 9309 subset), MIME allowlist and 2 MiB cap; confidence 9500/8500 capped at 4000 when suspicious; 52 new unit tests + 1 DB-backed; `ci: OK`; redirect-hop robots checks and charset handling documented as limitations.
 - 2026-12-19: T09 (R8) done via delegated writer: `sazn-receipt` (attestation, signed receipt, Merkle inclusion, self-contained bundle) + `sazn-nexus` (sidecar client with typed errors); `nexus-acp` from local path (ADR-0006); ed25519-dalek 2 -> 3 to share one copy with nexus-acp; 243 tests workspace-wide; `ci: OK`; `verify-bundle.sh` must be run as `bash scripts/verify-bundle.sh <bundle-dir>` on Windows.
+- 2026-12-19: T10 (R9) done via delegated writer: `sazn-server::ai` with capability registry (parse_recipe_from_html/text), guards (input caps, 20 s/60 s timeouts, retries 1, MicroUsd budget), strict output schema, prompt-injection isolation and eval harness on 12 golden recipes; AI confidence enforced by `sazn-safety::verify_evidence` (7000..=8500 with evidence, <= 4000 without); 290 tests workspace-wide; `ci: OK`; KKG gap 'ous' and 12-vs-200 golden set tracked as debt.
 
 ## Next step
-T10 - R9: AI capabilities + registry + guards + evals.
+T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.

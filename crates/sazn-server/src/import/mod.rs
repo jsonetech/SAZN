@@ -24,7 +24,7 @@
 mod jsonld;
 mod microdata;
 pub mod robots;
-mod text;
+pub(crate) mod text;
 
 #[cfg(test)]
 mod test_support;
@@ -60,15 +60,23 @@ pub enum ImportSource {
     JsonLd,
     /// schema.org microdata attributes.
     Microdata,
+    /// AI extraction (server-side only). Its fields never go through
+    /// [`finalize`]: `sazn-safety` computes each confidence from verified
+    /// evidence.
+    Ai,
 }
 
 impl ImportSource {
     /// Base confidence for a clean field from this source, in basis points.
+    ///
+    /// For [`Self::Ai`] this is only the documented ceiling: AI fields are
+    /// assigned per-field confidence from verified evidence, never this base.
     #[must_use]
     pub const fn base_confidence_bp(self) -> u16 {
         match self {
             Self::JsonLd => JSON_LD_CONFIDENCE_BP,
             Self::Microdata => MICRODATA_CONFIDENCE_BP,
+            Self::Ai => 8_500,
         }
     }
 }
@@ -158,6 +166,12 @@ pub enum ImportWarning {
     TooManyItems,
     /// The image URL was not `http(s)` and was dropped.
     DroppedImageUrl,
+    /// An AI field cited no evidence, so its confidence is capped at 0.40.
+    AiWithoutEvidence,
+    /// An AI field cited evidence that does not appear in the source.
+    AiFabricatedEvidence,
+    /// An AI field carried active content or was truncated.
+    AiSuspiciousContent,
 }
 
 /// Why a document could not be imported.

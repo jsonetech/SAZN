@@ -84,6 +84,34 @@ pub struct AiTimeouts {
     pub reasoning_ms: u64,
 }
 
+impl Default for AiTimeouts {
+    fn default() -> Self {
+        Self {
+            fast_ms: 20_000,
+            reasoning_ms: 60_000,
+        }
+    }
+}
+
+/// AI provider settings. Present only when both the base URL and the API key
+/// are configured; the key is redacted in `Debug` output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AiProviderSettings {
+    /// Base URL of the AI gateway (`SAZN_AI_BASE_URL`).
+    pub base_url: String,
+    /// API key (`SAZN_AI_API_KEY`). Never logged.
+    pub api_key: Redacted,
+}
+
+impl fmt::Debug for AiProviderSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiProviderSettings")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key)
+            .finish_non_exhaustive()
+    }
+}
+
 /// OIDC settings. Present only when both issuer and audience are configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcSettings {
@@ -114,6 +142,8 @@ pub struct AppConfig {
     pub ai_timeout_ms: AiTimeouts,
     /// Retries per AI call (1 retry per SECURITY.md).
     pub ai_retries: u8,
+    /// AI provider settings. `None` disables every AI capability.
+    pub ai_provider: Option<AiProviderSettings>,
     /// The `NexusZT` sidecar base URL.
     pub nexus_base_url: String,
     /// The `NexusZT` sidecar timeout.
@@ -150,6 +180,7 @@ impl Default for AppConfig {
                 reasoning_ms: 60_000,
             },
             ai_retries: 1,
+            ai_provider: None,
             nexus_base_url: "http://127.0.0.1:3002".to_owned(),
             nexus_timeout_ms: 5_000,
             request_body_limit_bytes: 10 * 1024 * 1024,
@@ -196,11 +227,29 @@ impl AppConfig {
                 })
             }
         };
+        let ai_provider = match (env.var("SAZN_AI_BASE_URL"), env.var("SAZN_AI_API_KEY")) {
+            (Some(base_url), Some(api_key)) => Some(AiProviderSettings {
+                base_url,
+                api_key: Redacted::new(api_key),
+            }),
+            (None, None) => None,
+            (base_url, _) => {
+                return Err(ConfigError::MissingVariable {
+                    key: if base_url.is_none() {
+                        "SAZN_AI_BASE_URL"
+                    } else {
+                        "SAZN_AI_API_KEY"
+                    }
+                    .to_owned(),
+                })
+            }
+        };
         Ok(Self {
             bind_addr,
             database_url,
             nexus_base_url,
             oidc,
+            ai_provider,
             ai_timeout_ms: AiTimeouts {
                 fast_ms: parse_var(
                     env,
@@ -307,6 +356,8 @@ mod tests {
         assert_eq!(config.ai_timeout_ms.fast_ms, 20_000);
         assert_eq!(config.ai_timeout_ms.reasoning_ms, 60_000);
         assert_eq!(config.ai_retries, 1);
+        assert!(config.ai_provider.is_none());
+        assert_eq!(config.ai_timeout_ms, super::AiTimeouts::default());
         assert_eq!(config.core_version, "sazn-core-0.1.0");
         assert_eq!(config.safety_version, "safety-1.0.0");
         assert_eq!(config.knowledge_version, "kkg-1.0.0");
@@ -374,6 +425,38 @@ mod tests {
         assert!(
             matches!(result, Err(ConfigError::MissingVariable { key }) if key == "SAZN_OIDC_AUDIENCE")
         );
+    }
+
+    #[test]
+    fn ai_provider_is_optional_and_redacted() -> Result<(), ConfigError> {
+        let config = AppConfig::from_env(&FakeEnv::default())?;
+        assert!(config.ai_provider.is_none());
+        let env = FakeEnv::new(&[
+            ("SAZN_AI_BASE_URL", "https://ai.example.com"),
+            ("SAZN_AI_API_KEY", "sk-super-secret"),
+        ]);
+        let config = AppConfig::from_env(&env)?;
+        assert!(
+            matches!(&config.ai_provider, Some(settings) if settings.base_url == "https://ai.example.com")
+        );
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("sk-super-secret"));
+        assert!(rendered.contains("Redacted"));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_ai_provider_configuration_is_rejected() {
+        for (key, expected) in [
+            ("SAZN_AI_API_KEY", "SAZN_AI_BASE_URL"),
+            ("SAZN_AI_BASE_URL", "SAZN_AI_API_KEY"),
+        ] {
+            let env = FakeEnv::new(&[(key, "value")]);
+            assert!(
+                matches!(AppConfig::from_env(&env), Err(ConfigError::MissingVariable { key }) if key == expected),
+                "{key}"
+            );
+        }
     }
 
     #[test]

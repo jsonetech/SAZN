@@ -11,6 +11,9 @@ description = "SAZN server: Axum HTTP API, orchestration and policy enforcement.
 [dependencies]
 # Path deps carry a version: deny.toml bans wildcard requirements.
 sazn-core = { path = "../sazn-core", version = "0.1" }
+# Server-side secrets: evidence verification and allergen knowledge stay here.
+sazn-kkg = { path = "../sazn-kkg", version = "0.1" }
+sazn-safety = { path = "../sazn-safety", version = "0.1" }
 axum = { workspace = true }
 chrono = { workspace = true }
 governor = { workspace = true }

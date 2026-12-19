@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 
+use crate::ai::AiService;
 use crate::auth::TokenVerifier;
 use crate::config::AppConfig;
 use crate::layers::rate_limit::RateLimitState;
@@ -31,6 +32,9 @@ pub struct AppState {
     pub rate_limit: RateLimitState,
     /// SSRF-guarded outbound fetcher.
     pub fetcher: Arc<AppFetcher>,
+    /// AI capabilities. `None` when no provider is configured: AI is optional
+    /// and the import endpoints then stay deterministic.
+    pub ai: Option<Arc<AiService>>,
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
+use crate::ai::capability::AiError;
 use crate::auth::AuthError;
 use crate::import::ImportError;
 use crate::ssrf::SsrfError;
@@ -76,6 +77,9 @@ pub enum AppError {
     /// The document could not be imported into a recipe.
     #[error("import failed: {0}")]
     Import(#[from] ImportError),
+    /// An AI capability failed.
+    #[error("AI call failed: {0}")]
+    Ai(#[from] AiError),
     /// Token verification failed.
     #[error("authentication failed: {0}")]
     Auth(#[from] AuthError),
@@ -110,6 +114,15 @@ impl AppError {
                 ImportError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
                 ImportError::RobotsDenied { .. } => StatusCode::FORBIDDEN,
             },
+            Self::Ai(error) => match error {
+                AiError::InputTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+                AiError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                AiError::SchemaInvalid { .. } => StatusCode::BAD_GATEWAY,
+                AiError::BudgetExceeded { .. } => StatusCode::PAYMENT_REQUIRED,
+                AiError::NotConfigured | AiError::Provider(_) | AiError::UnknownCapability => {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            },
             Self::AuthUnavailable | Self::ServiceUnavailable { .. } | Self::Database(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -134,6 +147,7 @@ impl AppError {
             Self::Unauthorized { .. } | Self::Auth(_) => "UNAUTHORIZED",
             Self::SsrfBlocked(_) => "SSRF_BLOCKED",
             Self::Import(error) => error.code(),
+            Self::Ai(error) => error.code(),
             Self::Database(_) => "DATABASE_UNAVAILABLE",
             Self::ServiceUnavailable { .. } => "SERVICE_UNAVAILABLE",
             Self::Internal => "INTERNAL",
@@ -152,6 +166,9 @@ impl AppError {
             StatusCode::UNPROCESSABLE_ENTITY => "Unprocessable Entity",
             StatusCode::UNSUPPORTED_MEDIA_TYPE => "Unsupported Media Type",
             StatusCode::TOO_MANY_REQUESTS => "Too Many Requests",
+            StatusCode::PAYMENT_REQUIRED => "Payment Required",
+            StatusCode::BAD_GATEWAY => "Bad Gateway",
+            StatusCode::GATEWAY_TIMEOUT => "Gateway Timeout",
             StatusCode::SERVICE_UNAVAILABLE => "Service Unavailable",
             _ => "Internal Server Error",
         }
@@ -167,6 +184,7 @@ impl AppError {
             | Self::ServiceUnavailable { detail } => Some(detail.clone()),
             Self::SsrfBlocked(error) => Some(error.to_string()),
             Self::Import(error) => Some(error.to_string()),
+            Self::Ai(error) => Some(error.to_string()),
             Self::PayloadTooLarge { limit_bytes } => {
                 Some(format!("request body exceeds {limit_bytes} bytes"))
             }
@@ -343,6 +361,31 @@ mod tests {
         assert!(body.contains("IMPORT_ROBOTS_DENIED"));
 
         let (status, _) = body_of(AppError::Import(ImportError::TooLarge { limit: 10 })).await?;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ai_errors_map_to_typed_statuses() -> Result<(), Box<dyn Error>> {
+        use crate::ai::capability::AiError;
+
+        let (status, body) = body_of(AppError::Ai(AiError::Timeout)).await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(body.contains("AI_TIMEOUT"));
+
+        let over_budget = AiError::BudgetExceeded {
+            limit_micro_usd: 10,
+            cost_micro_usd: 20,
+        };
+        let (status, body) = body_of(AppError::Ai(over_budget)).await?;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        assert!(body.contains("AI_BUDGET_EXCEEDED"));
+
+        let (status, _) = body_of(AppError::Ai(AiError::NotConfigured)).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let oversized = AiError::InputTooLarge { limit_bytes: 4 };
+        let (status, _) = body_of(AppError::Ai(oversized)).await?;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         Ok(())
     }

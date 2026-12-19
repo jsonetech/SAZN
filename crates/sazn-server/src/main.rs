@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use sazn_server::ai::AiService;
 use sazn_server::auth::jwks::{HttpJwksSource, JwksCache, SystemClock};
 use sazn_server::auth::oidc::OidcVerifier;
 use sazn_server::auth::TokenVerifier;
@@ -60,6 +61,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         HickoryHostResolver::from_system()?,
         ReqwestTransport::new(FETCH_TIMEOUT, MAX_BODY_BYTES),
     ));
+    let ai = AiService::from_config(&config)?.map(Arc::new);
+    if ai.is_none() {
+        tracing::info!("AI is not configured: import stays deterministic");
+    }
     let bind_addr = config.bind_addr;
     let state = Arc::new(AppState {
         db: pool,
@@ -69,6 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         realtime,
         rate_limit,
         fetcher,
+        ai,
     });
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
