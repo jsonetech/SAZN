@@ -15,8 +15,9 @@ use sazn_proto::{
 };
 
 use sazn_web::app::PageData;
+use sazn_web::cook::{CookSafety, CookSession};
 use sazn_web::i18n::Locale;
-use sazn_web::screens::{LibraryScreen, RecipeDetailScreen, ReviewScreen};
+use sazn_web::screens::{CookModeScreen, LibraryScreen, RecipeDetailScreen, ReviewScreen};
 use sazn_web::ssr::render_page;
 use sazn_web::state::ScreenState;
 use sazn_web::theme::Theme;
@@ -33,6 +34,72 @@ const ALL_STATES: [fn() -> ScreenState; 6] = [
 ];
 
 const ALL_LOCALES: [Locale; 3] = [Locale::Es, Locale::Ca, Locale::En];
+
+/// Steps of the sample cook: two timed, one plain, so the session seeds three
+/// concurrent timers (R11 acceptance: three at once).
+fn cook_steps() -> Vec<Step> {
+    vec![
+        Step {
+            text: "Sofríe la cebolla".to_string(),
+            timer: Some(Seconds::new(300)),
+            temperature: None,
+        },
+        Step {
+            text: "Cuece a fuego lento".to_string(),
+            timer: Some(Seconds::new(600)),
+            temperature: None,
+        },
+        Step {
+            text: "Reduce la salsa".to_string(),
+            timer: Some(Seconds::new(90)),
+            temperature: None,
+        },
+    ]
+}
+
+fn cook_ingredients() -> Vec<Ingredient> {
+    vec![Ingredient {
+        name: "Leche".to_string(),
+        quantity: Quantity::whole(500),
+        culinary: Culinary::Millilitres,
+        scaling: ScalingHint::Linear,
+    }]
+}
+
+fn cook_session() -> CookSession {
+    CookSession::start(
+        RecipeId(1),
+        "Crema catalana".to_string(),
+        4,
+        &cook_steps(),
+        1,
+        1_700_000_000,
+    )
+}
+
+fn cook_safety() -> CookSafety {
+    let household = HouseholdSafety {
+        status: SafetyStatus::Warning,
+        safe_members: 2,
+        total_members: 3,
+    };
+    let evaluation = SafetyEvaluation {
+        by_member: vec![MemberVerdict {
+            member_alias: "Ana".to_string(),
+            status: SafetyStatus::Warning,
+            confidence_bp: ConfidenceBp::CERTAIN,
+            reasons: vec![SafetyReason::with_allergen(
+                SafetyReasonCode::AllergenPresent,
+                "milk",
+            )],
+        }],
+        rts: RtsLabel::Review,
+        freshness: VerdictFreshness::Fresh,
+        evaluated_at_epoch_s: 1_700_000_000,
+        engine_version: "1.0.0".to_string(),
+    };
+    CookSafety::new(Some(&household), Some(&evaluation))
+}
 
 /// A valid rating, or zero when the value is out of range (it never is).
 fn rating(value: u16) -> CentiStars {
@@ -497,8 +564,12 @@ fn full_documents_render_every_route_in_three_locales() {
             selected_rating: None,
         },
         PageData::Cook {
-            recipe_id: RecipeId(1),
-            recipe_title: "Crema catalana".to_string(),
+            session: cook_session(),
+            steps: cook_steps(),
+            ingredients: cook_ingredients(),
+            safety: cook_safety(),
+            now_epoch_s: 1_700_000_000,
+            resumable: None,
         },
     ];
     for locale in ALL_LOCALES {
@@ -516,18 +587,186 @@ fn full_documents_render_every_route_in_three_locales() {
 }
 
 #[test]
-fn cook_route_is_only_a_stub() {
-    let html = render_page(
-        PageData::Cook {
-            recipe_id: RecipeId(1),
-            recipe_title: "Crema catalana".to_string(),
-        },
-        ScreenState::Content,
-        Locale::Es,
-        Theme::Dark,
-    );
-    assert!(html.contains("Cook Mode no está disponible"), "{html}");
+fn cook_route_is_immersive_and_resumable() {
+    let page = PageData::Cook {
+        session: cook_session(),
+        steps: cook_steps(),
+        ingredients: cook_ingredients(),
+        safety: cook_safety(),
+        now_epoch_s: 1_700_000_000,
+        resumable: Some(cook_session()),
+    };
+    let html = render_page(page, ScreenState::Content, Locale::Es, Theme::Dark);
+    assert!(html.contains("data-cook=\"true\""), "{html}");
     assert!(html.contains("data-theme=\"dark\""), "{html}");
+    // Immersive: no app header, no footer, no promotional banner.
+    assert!(!html.contains("app-header"), "{html}");
+    assert!(!html.contains("app-footer"), "{html}");
+    // The resume action is the hero CTA of a reopened cook.
+    assert!(html.contains("Tienes una cocción sin terminar"), "{html}");
+    assert!(html.contains("Reanudar cocina"), "{html}");
+}
+
+#[test]
+fn cook_covers_six_states_in_three_locales() {
+    for locale in ALL_LOCALES {
+        for state in ALL_STATES.map(|make| make()) {
+            let html = render(locale, || {
+                view! {
+                    <CookModeScreen
+                        state=state.clone()
+                        session=cook_session()
+                        steps=cook_steps()
+                        ingredients=cook_ingredients()
+                        safety=cook_safety()
+                        now_epoch_s=1_700_000_000
+                    />
+                }
+            });
+            assert!(
+                html.contains(&format!("data-state=\"{}\"", state.code())),
+                "{locale:?}/{state:?}: {html}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cook_timer_bar_is_a_sticky_assertive_live_region_with_three_timers() {
+    let html = render(Locale::Es, || {
+        view! {
+            <CookModeScreen
+                state=ScreenState::Content
+                session=cook_session()
+                steps=cook_steps()
+                ingredients=cook_ingredients()
+                safety=cook_safety()
+                now_epoch_s=1_700_000_000
+            />
+        }
+    });
+    assert!(html.contains("data-testid=\"timer-bar\""), "{html}");
+    assert!(html.contains("aria-live=\"assertive\""), "{html}");
+    assert_eq!(html.matches("data-timer-id=").count(), 3, "{html}");
+    assert!(html.contains("05:00"), "{html}");
+    assert!(html.contains("10:00"), "{html}");
+    assert!(html.contains("01:30"), "{html}");
+}
+
+#[test]
+fn cook_targets_are_64px_and_text_scales_between_24_and_40() {
+    let html = render(Locale::Es, || {
+        view! {
+            <CookModeScreen
+                state=ScreenState::Content
+                session=cook_session()
+                steps=cook_steps()
+                ingredients=cook_ingredients()
+                safety=cook_safety()
+                now_epoch_s=1_700_000_000
+            />
+        }
+    });
+    assert!(html.contains("class=\"cook-target"), "{html}");
+    assert!(
+        html.contains("type=\"range\"")
+            && html.contains("min=\"24\"")
+            && html.contains("max=\"40\""),
+        "{html}"
+    );
+    assert!(html.contains("--cook-text-px: 28"), "{html}");
+    // Servings rescale the checklist through sazn-core.
+    assert!(html.contains("4 raciones"), "{html}");
+    assert!(html.contains("500 ml"), "{html}");
+}
+
+#[test]
+fn cook_safety_pill_is_persistent_non_blocking_and_never_color_only() {
+    let html = render(Locale::Es, || {
+        view! {
+            <CookModeScreen
+                state=ScreenState::Content
+                session=cook_session()
+                steps=cook_steps()
+                ingredients=cook_ingredients()
+                safety=cook_safety()
+                now_epoch_s=1_700_000_000
+            />
+        }
+    });
+    assert!(html.contains("data-testid=\"cook-safety-pill\""), "{html}");
+    assert!(html.contains("aria-live=\"polite\""), "{html}");
+    assert!(html.contains("No segura para tu hogar"), "{html}");
+    assert!(html.contains("data-status=\"warning\""), "{html}");
+    assert!(html.contains("<svg"), "icon accompanies the text: {html}");
+    // Informational only: no dialog, no button inside the pill.
+    assert!(!html.contains("role=\"dialog\""), "{html}");
+    // No paywall, upsell or blocking modal anywhere in Cook Mode (RS-24).
+    for forbidden in ["Ver planes", "paywall", "modal"] {
+        assert!(!html.contains(forbidden), "{forbidden}: {html}");
+    }
+}
+
+#[test]
+fn cook_has_no_paywall_in_any_state_including_restricted() {
+    let html = render(Locale::Es, || {
+        view! {
+            <CookModeScreen
+                state=ScreenState::Restricted { reset_hint: Some("en 2 horas".to_string()) }
+                session=cook_session()
+                steps=cook_steps()
+                ingredients=cook_ingredients()
+                safety=cook_safety()
+                now_epoch_s=1_700_000_000
+            />
+        }
+    });
+    assert!(html.contains("Sofríe la cebolla"), "{html}");
+    assert!(html.contains("data-testid=\"timer-bar\""), "{html}");
+    assert!(!html.contains("Ver planes"), "{html}");
+}
+
+#[test]
+fn cook_step_and_controls_speak_every_locale() {
+    for (locale, expected) in [
+        (Locale::Es, "Paso 1 de 3"),
+        (Locale::Ca, "Pas 1 de 3"),
+        (Locale::En, "Step 1 of 3"),
+    ] {
+        let html = render(locale, || {
+            view! {
+                <CookModeScreen
+                    state=ScreenState::Content
+                    session=cook_session()
+                    steps=cook_steps()
+                    ingredients=cook_ingredients()
+                    safety=cook_safety()
+                    now_epoch_s=1_700_000_000
+                />
+            }
+        });
+        assert!(html.contains(expected), "{locale:?}: {html}");
+    }
+}
+
+#[test]
+fn cook_wake_lock_fallback_is_explained_not_fatal() {
+    // Without the browser the wake lock stays pending: no fallback note, and
+    // the screen renders fully anyway.
+    let html = render(Locale::Es, || {
+        view! {
+            <CookModeScreen
+                state=ScreenState::Content
+                session=cook_session()
+                steps=cook_steps()
+                ingredients=cook_ingredients()
+                safety=cook_safety()
+                now_epoch_s=1_700_000_000
+            />
+        }
+    });
+    assert!(html.contains("data-wake-lock=\"pending\""), "{html}");
+    assert!(html.contains("Sofríe la cebolla"), "{html}");
 }
 
 #[test]

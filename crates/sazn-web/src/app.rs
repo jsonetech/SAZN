@@ -3,10 +3,12 @@
 use leptos::prelude::*;
 use sazn_core::ids::RecipeId;
 use sazn_core::num::CentiStars;
-use sazn_proto::{RecipeDetail, RecipeSummary, Review, ReviewSummary};
+use sazn_proto::{Ingredient, RecipeDetail, RecipeSummary, Review, ReviewSummary, Step};
 
+use crate::cook::safety::CookSafety;
+use crate::cook::session::CookSession;
 use crate::i18n::{t_args, template, Locale};
-use crate::screens::{CookModeStub, LibraryScreen, RecipeDetailScreen, ReviewScreen};
+use crate::screens::{CookModeScreen, LibraryScreen, RecipeDetailScreen, ReviewScreen};
 use crate::shell::NavItem;
 use crate::state::ScreenState;
 
@@ -42,12 +44,20 @@ pub enum PageData {
         /// Rating preselected in the form.
         selected_rating: Option<CentiStars>,
     },
-    /// Cook Mode placeholder; its screen is R11.
+    /// Cook Mode: everything the always-on cooking screen renders.
     Cook {
-        /// Recipe that would be cooked.
-        recipe_id: RecipeId,
-        /// Title of the recipe.
-        recipe_title: String,
+        /// Live session: step, timers, text size, checklist, servings.
+        session: CookSession,
+        /// Steps of the recipe.
+        steps: Vec<Step>,
+        /// Ingredients of the recipe.
+        ingredients: Vec<Ingredient>,
+        /// Household safety shown by the persistent pill.
+        safety: CookSafety,
+        /// Wall clock at render, seconds since the Unix epoch.
+        now_epoch_s: i64,
+        /// Previously saved session, when the client found one.
+        resumable: Option<CookSession>,
     },
 }
 
@@ -74,7 +84,7 @@ impl PageData {
                 "{} · SAZN",
                 t_args(locale, "review.title", &[("recipe", recipe_title)])
             ),
-            Self::Cook { recipe_title, .. } => format!("{recipe_title} · SAZN"),
+            Self::Cook { session, .. } => format!("{} · SAZN", session.recipe_title),
         }
     }
 }
@@ -116,8 +126,23 @@ pub fn App(
         }
         .into_any(),
         PageData::Cook {
-            recipe_id,
-            recipe_title,
-        } => view! { <CookModeStub recipe_id=recipe_id recipe_title=recipe_title/> }.into_any(),
+            session,
+            steps,
+            ingredients,
+            safety,
+            now_epoch_s,
+            resumable,
+        } => view! {
+            <CookModeScreen
+                state=state
+                session=session
+                steps=steps
+                ingredients=ingredients
+                safety=safety
+                now_epoch_s=now_epoch_s
+                resumable=resumable
+            />
+        }
+        .into_any(),
     }
 }

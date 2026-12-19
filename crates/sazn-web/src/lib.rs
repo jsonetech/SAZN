@@ -18,6 +18,7 @@
 
 pub mod app;
 pub mod components;
+pub mod cook;
 pub mod format;
 pub mod i18n;
 pub mod screens;
@@ -30,9 +31,10 @@ pub mod ssr;
 
 /// Hydrates the app in the browser.
 ///
-/// R10 ships the SSR screens and their markup; the page data for hydration
-/// arrives with the server integration, and Cook Mode interactivity is R11.
-/// Until then this installs the panic hook so the wasm build is diagnosable.
+/// Cook Mode interactivity (timers, wake lock, local session) is wired in
+/// `cook` and its screen; mounting the app from a server-rendered page still
+/// arrives with the server integration. Until then this installs the panic
+/// hook so the wasm build is diagnosable.
 #[cfg(feature = "hydrate")]
 pub fn hydrate() {
     console_error_panic_hook::set_once();

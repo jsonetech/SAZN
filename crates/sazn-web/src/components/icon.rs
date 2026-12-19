@@ -23,6 +23,8 @@ pub enum IconName {
     Star,
     /// Left chevron: back.
     ChevronLeft,
+    /// Right chevron: forward.
+    ChevronRight,
     /// Crossed-out signal: offline.
     WifiOff,
     /// Padlock: plan restriction.
@@ -45,6 +47,7 @@ impl IconName {
             Self::Clock => "clock",
             Self::Star => "star",
             Self::ChevronLeft => "chevron-left",
+            Self::ChevronRight => "chevron-right",
             Self::WifiOff => "wifi-off",
             Self::Lock => "lock",
             Self::Refresh => "refresh",
@@ -119,6 +122,10 @@ fn glyph(name: IconName) -> impl IntoView {
         .into_any(),
         IconName::ChevronLeft => view! {
             <path d="m15 18-6-6 6-6"/>
+        }
+        .into_any(),
+        IconName::ChevronRight => view! {
+            <path d="m9 18 6-6-6-6"/>
         }
         .into_any(),
         IconName::WifiOff => view! {

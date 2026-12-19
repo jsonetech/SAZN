@@ -98,6 +98,15 @@ pub fn duration(locale: Locale, seconds: Seconds) -> String {
     }
 }
 
+/// Formats a timer readout as `mm:ss` from exact whole seconds.
+#[must_use]
+pub fn timer_readout(seconds: Seconds) -> String {
+    let total = seconds.value();
+    let minutes = total.div_euclid(60);
+    let rest = total.rem_euclid(60);
+    format!("{minutes:02}:{rest:02}")
+}
+
 /// Formats a temperature from tenths of a degree: `1800 -> "180 °C"`.
 #[must_use]
 pub fn temperature(locale: Locale, value: DeciCelsius) -> String {
@@ -179,6 +188,15 @@ mod tests {
         assert_eq!(duration(Locale::Es, Seconds::new(45)), "45 s");
         assert_eq!(duration(Locale::Es, Seconds::new(300)), "5 min");
         assert_eq!(duration(Locale::En, Seconds::new(90)), "1 min 30 s");
+    }
+
+    #[test]
+    fn timer_readouts_are_mm_ss() {
+        use super::timer_readout;
+        assert_eq!(timer_readout(Seconds::new(0)), "00:00");
+        assert_eq!(timer_readout(Seconds::new(45)), "00:45");
+        assert_eq!(timer_readout(Seconds::new(90)), "01:30");
+        assert_eq!(timer_readout(Seconds::new(3_600)), "60:00");
     }
 
     #[test]

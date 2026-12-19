@@ -1,0 +1,20 @@
+//! Cook Mode: timers, resumable session, local persistence and wake lock.
+//!
+//! Everything here is client-local and integer-only. The module never reaches
+//! the network, a paywall or a notification: Cook Mode cannot be interrupted
+//! (RS-08, RS-24).
+
+pub mod clock;
+pub mod safety;
+pub mod session;
+pub mod store;
+pub mod timer;
+pub mod wake_lock;
+
+pub use safety::CookSafety;
+pub use session::{
+    CookSession, TEXT_SIZE_DEFAULT_PX, TEXT_SIZE_MAX_PX, TEXT_SIZE_MIN_PX, TEXT_SIZE_STEP_PX,
+};
+pub use store::{CookSessionStore, MemoryCookStore};
+pub use timer::{CookTimer, TimerState};
+pub use wake_lock::WakeLockStatus;

@@ -863,19 +863,261 @@ main {
   color: var(--warning);
 }
 
-/* -- Cook stub ------------------------------------------------------------ */
+/* -- Cook Mode (RS-D22/24/26/27) ------------------------------------------ */
+/* Immersive: no app chrome, forced cook palette, every target >= 64 px. */
 
-.cook-stub__panel {
+main.main--cook {
+  max-width: none;
+  padding: 0;
+}
+
+.cook {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  gap: var(--sp-6);
+  min-height: 100dvh;
+  padding: var(--sp-5);
+  background: var(--surface-canvas);
+  color: var(--text-primary);
+}
+
+.cook-screen {
+  gap: 0;
+}
+
+.cook-target {
+  min-width: var(--target-cook);
+  min-height: var(--target-cook);
+}
+
+.cook-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+/* Persistent safety pill: sticky, informational, click-through. It can never
+   block the cook because it accepts no pointer events. */
+.cook-safety-pill {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, currentColor calc(var(--state-soft-fill) * 100%), var(--surface-clay));
+  pointer-events: none;
+  font-size: var(--fs-callout);
+}
+
+.cook-safety-pill[data-status="safe"] {
+  color: var(--cook-safety-safe, var(--success));
+  border-color: var(--success);
+}
+
+.cook-safety-pill[data-status="warning"] {
+  color: var(--cook-safety-warning, var(--warning));
+  border-color: var(--warning);
+}
+
+.cook-safety-pill[data-status="unknown"] {
+  color: var(--cook-safety-unknown, var(--text-muted));
+}
+
+.cook-safety-pill__reasons {
+  flex-basis: 100%;
+  color: inherit;
+}
+
+/* The giant step: the text size is the integer from the session, multiplied by
+   one CSS pixel here (the Rust side never writes a px literal). */
+.cook-step {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+
+.cook-step__counter {
+  color: var(--cook-step-number, var(--brand-text));
+}
+
+.cook-step__text {
+  font-size: calc(var(--cook-text-px, 28) * 1px);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.cook-controls {
+  display: flex;
+  flex-direction: column;
   gap: var(--sp-4);
 }
 
-.cook-stub__panel .icon {
-  width: var(--sp-9);
-  height: var(--sp-9);
-  color: var(--brand);
+.cook-controls__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.step-advance {
+  flex: 1 1 auto;
+}
+
+.cook-text-size {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.cook-text-size__input {
+  flex: 1 1 8rem;
+  accent-color: var(--brand);
+}
+
+.cook-text-size__value {
+  min-width: 5ch;
+  text-align: end;
+  color: var(--text-secondary);
+}
+
+.cook-ingredients {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.cook-section__title {
+  font-family: var(--font-display);
+  font-size: var(--fs-title2);
+}
+
+.cook-ingredient-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.cook-ingredient {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  border-bottom: 1px solid var(--surface-hairline);
+}
+
+.cook-ingredient__box {
+  flex: none;
+  accent-color: var(--success);
+}
+
+.cook-ingredient__label {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-height: var(--target-cook);
+  cursor: pointer;
+}
+
+.cook-ingredient__amount {
+  color: var(--brand-text);
+  white-space: nowrap;
+}
+
+.cook-servings {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.cook-servings__value {
+  min-width: 9ch;
+  text-align: center;
+}
+
+/* Sticky timer bar: always reachable, assertive announcements. */
+.timer-bar {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  background: var(--cook-timerbar-bg, var(--surface-clay));
+  border: 1px solid var(--cook-timerbar-border, var(--surface-hairline));
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .timer-bar {
+    backdrop-filter: blur(var(--glass-blur));
+  }
+}
+
+.timer-bar__title {
+  color: var(--text-secondary);
+}
+
+.timer-bar__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.timer-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  padding: var(--sp-3);
+  background: var(--surface-clay);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-control);
+}
+
+.timer-chip__readout {
+  margin-inline-start: auto;
+  font-size: var(--fs-data-readout);
+  color: var(--cook-timer-active, var(--brand));
+}
+
+.timer-chip[data-timer-state="finished"] .timer-chip__readout {
+  color: var(--cook-timer-finished, var(--success));
+}
+
+.timer-chip__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.timer-chip__finished {
+  flex-basis: 100%;
+  color: var(--cook-timer-finished, var(--success));
+}
+
+.cook-resume {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.cook-resume__title {
+  font-family: var(--font-display);
+  font-size: var(--fs-title3);
+}
+
+.cook-wake-note {
+  color: var(--text-muted);
 }
 
 /* -- Motion guard (RS-D08) ------------------------------------------------ */

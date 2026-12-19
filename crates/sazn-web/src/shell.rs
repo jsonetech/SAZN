@@ -26,14 +26,19 @@ pub fn AppShell(
     title: String,
     /// Navigation entry to mark as current.
     active: Option<NavItem>,
+    /// Cook Mode: hides the app chrome and forces the cook palette (RS-22).
+    #[prop(default = false)]
+    immersive: bool,
     /// Page content.
     children: Children,
 ) -> impl IntoView {
     provide_context(locale);
     provide_context(theme);
+    let cook = immersive.then_some("true");
+    let main_class = immersive.then_some("main--cook");
     view! {
         <!DOCTYPE html>
-        <html lang=locale.code() data-theme=theme.attr()>
+        <html lang=locale.code() data-theme=theme.attr() data-cook=cook>
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -45,11 +50,11 @@ pub fn AppShell(
                 <a class="skip-link" href="#main">
                     {tr("shell.skip")}
                 </a>
-                <AppHeader active=active/>
-                <main id="main" tabindex="-1">
+                {(!immersive).then(|| view! { <AppHeader active=active/> })}
+                <main id="main" tabindex="-1" class=main_class>
                     {children()}
                 </main>
-                <AppFooter/>
+                {(!immersive).then(|| view! { <AppFooter/> })}
             </body>
         </html>
     }

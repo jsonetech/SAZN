@@ -16,10 +16,17 @@ use crate::theme::Theme;
 pub fn render_page(page: PageData, state: ScreenState, locale: Locale, theme: Theme) -> String {
     let title = page.title(locale);
     let active = page.nav();
+    let immersive = matches!(page, PageData::Cook { .. });
     let owner = Owner::new();
     owner.with(|| {
         view! {
-            <AppShell locale=locale theme=theme title=title active=active>
+            <AppShell
+                locale=locale
+                theme=theme
+                title=title
+                active=active
+                immersive=immersive
+            >
                 <App page=page state=state/>
             </AppShell>
         }

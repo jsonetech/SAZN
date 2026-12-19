@@ -105,6 +105,32 @@ fn warning_key(warning: ScalingWarning) -> &'static str {
     }
 }
 
+/// Exact scaled amount of one ingredient, with the i18n key of any warning.
+#[must_use]
+pub fn scaled_amount(
+    locale: Locale,
+    ingredient: &Ingredient,
+    original_servings: u32,
+    servings: u32,
+) -> (String, Option<&'static str>) {
+    match scale_ingredient(
+        ingredient.quantity,
+        original_servings,
+        servings,
+        ingredient.culinary,
+        scaling_kind(ingredient.scaling),
+    ) {
+        Ok(scaled) => (
+            scaled_quantity(locale, scaled.quantity, ingredient.culinary),
+            scaled.warning.map(warning_key),
+        ),
+        Err(_) => (
+            with_unit(locale, ingredient.quantity, ingredient.culinary),
+            Some("ingredient.scale_unavailable"),
+        ),
+    }
+}
+
 /// One ingredient with its exact scaled amount and any non-linear warning.
 #[component]
 pub fn IngredientRow(
@@ -116,23 +142,7 @@ pub fn IngredientRow(
     servings: u32,
 ) -> impl IntoView {
     let locale = use_locale();
-    let scaled = scale_ingredient(
-        ingredient.quantity,
-        original_servings,
-        servings,
-        ingredient.culinary,
-        scaling_kind(ingredient.scaling),
-    );
-    let (amount, warning) = match scaled {
-        Ok(scaled) => (
-            scaled_quantity(locale, scaled.quantity, ingredient.culinary),
-            scaled.warning.map(warning_key),
-        ),
-        Err(_) => (
-            with_unit(locale, ingredient.quantity, ingredient.culinary),
-            Some("ingredient.scale_unavailable"),
-        ),
-    };
+    let (amount, warning) = scaled_amount(locale, &ingredient, original_servings, servings);
     let warning_view = warning.map(|key| {
         view! { <span class="ingredient-row__warning data-small">{template(locale, key)}</span> }
     });

@@ -44,9 +44,8 @@ fn reason_text(locale: Locale, reason: &SafetyReason) -> String {
 }
 
 /// Localized labels of every reason behind a verdict.
-fn reason_texts(locale: Locale, verdict: &MemberVerdict) -> Vec<String> {
-    verdict
-        .reasons
+pub(crate) fn reason_texts(locale: Locale, reasons: &[SafetyReason]) -> Vec<String> {
+    reasons
         .iter()
         .map(|reason| reason_text(locale, reason))
         .collect()
@@ -85,7 +84,7 @@ pub fn SafetyBadge(
             "safety.aria_unknown",
         ),
     };
-    let reasons = reason_texts(locale, &verdict);
+    let reasons = reason_texts(locale, &verdict.reasons);
     let reasons_joined = reasons.join(", ");
     let text = t_args(locale, text_key, &[("alias", &member_alias)]);
     let aria = t_args(

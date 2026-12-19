@@ -1,14 +1,20 @@
 //! Design-system components (DESIGN.md §5).
 
 pub mod content;
+pub mod cook;
 pub mod icon;
 pub mod review;
 pub mod safety;
 pub mod states;
 
 pub use content::{
-    metadata_line, IngredientRow, RecipeCard, RecipeMetadataLine, SafetySnapshot, ServingsStepper,
-    StepRow,
+    metadata_line, scaled_amount, IngredientRow, RecipeCard, RecipeMetadataLine, SafetySnapshot,
+    ServingsStepper, StepRow,
+};
+pub use cook::{
+    CookModeControls, CookModeExitButton, CookModeTextSizeSlider, CookServingsStepper,
+    CookStepView, IngredientCheckbox, IngredientChecklist, SafetyPersistPill, StepAdvanceButton,
+    StepDirection, TimerBar, TimerChip, WakeLockNote,
 };
 pub use icon::{Icon, IconName};
 pub use review::{ReviewList, ReviewPane};
