@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R12 (completa, pendiente de commit) | Última verificación: 2026-12-19
+- Fase actual: R13 (completa, pendiente de commit) | Última verificación: 2026-12-19
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -15,11 +15,12 @@
   - R10: `sazn-proto` (DTOs de veredicto/receta), `sazn-client::config` y `sazn-web` (design system Leptos 0.7, shell, i18n es/ca/en, library/detail/review, Cook Mode stub); 346 tests del workspace
   - R11: Cook Mode en `sazn-web` (pantalla always-on, 3 timers concurrentes con barra `aria-live`, pill de seguridad persistente, wake lock con fallback, sesión offline reanudable vía `CookSessionStore`, texto 24-40 px); 378 tests del workspace
   - R12: verificación offline en `sazn-client` (cache tras `VerdictStore`, pubkey embebida, stale o cambio de engine → Unknown) y bundle de terceros con CLI `sazn-verify` en `sazn-receipt`; 400 tests del workspace
+  - R13: hardening - export de datos (`GET /api/account/export`) y borrado de cuenta idempotente con ledger pseudonimizado (`DELETE /api/account`), auditoría a11y con correcciones de contraste/ARIA, wasm hydrate 257,560 B gzip (< 300 KB) y auditoría WASM RS-12 sin marcadores del KKG; 413 tests del workspace
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R12; siguiente: R13 (hardening: export, borrado de cuenta, performance, a11y, auditoría WASM)
+  - Commit de R13; cierre del plan R0-R13 (R14+ solo si se pide)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
@@ -32,3 +33,4 @@
   - R10: Playwright/axe no instalados (cobertura equivalente vía SSR markup + ARIA), wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta` pendientes
   - R11: IndexedDB (`rexie`) sin conectar (store detrás de `CookSessionStore`), E2E real de navegador (Playwright/axe, modo avión) no ejecutable acá; wake lock/timers/resume cubiertos solo por tests de lógica/SSR
   - R12: IndexedDB (`rexie`) aún sin conectar para `VerdictStore` (detrás del trait), E2E de navegador del camino offline pendiente, pubkey de producción es configuración de deploy (no vive en el repo)
+  - R13: axe-core, Lighthouse y wasm-opt no instalados (LCP/INP/CLS y gate de tamaño post-wasm-opt sin verificar; pasada manual VoiceOver/NVDA pendiente); el formulario de review sin JS apunta a `/api/reviews`, sin ruta en el servidor

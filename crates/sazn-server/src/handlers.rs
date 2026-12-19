@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 use url::Url;
 use uuid::Uuid;
 
+use crate::account::{self, DataExport, DeleteOutcome};
 use crate::auth::AuthUser;
 use crate::credits::{self, LedgerQueryError};
 use crate::error::AppError;
@@ -170,6 +171,34 @@ pub async fn safety_evaluate(
         policy: "allowed",
         evaluation: "pending_engine_wiring",
     }))
+}
+
+/// Exports every personal record of the authenticated account as JSON.
+///
+/// The account is always the token subject: no request parameter can address
+/// another user's data.
+///
+/// # Errors
+///
+/// Returns `404` when the account does not exist and `503` when Postgres is
+/// unreachable.
+pub async fn account_export(
+    State(state): State<Arc<AppState>>,
+    AuthUser { subject }: AuthUser,
+) -> Result<Json<DataExport>, AppError> {
+    Ok(Json(account::export(&state.db, &subject).await?))
+}
+
+/// Deletes the authenticated account and its personal data. Idempotent.
+///
+/// # Errors
+///
+/// Returns `503` when Postgres is unreachable.
+pub async fn account_delete(
+    State(state): State<Arc<AppState>>,
+    AuthUser { subject }: AuthUser,
+) -> Result<Json<DeleteOutcome>, AppError> {
+    Ok(Json(account::delete(&state.db, &subject).await?))
 }
 
 /// Imports a recipe from a URL through the SSRF guard and `robots.txt`.

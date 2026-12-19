@@ -4,6 +4,7 @@
 //! architecture gate (`xtask arch`, rule 2) treats it as part of the moat.
 #![forbid(unsafe_code)]
 
+pub mod account;
 pub mod ai;
 pub mod auth;
 pub mod config;

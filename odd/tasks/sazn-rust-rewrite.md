@@ -31,7 +31,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.
 - [x] T12 - R11: Cook Mode web with multiple timers, wake lock, offline, resumable session.
 - [x] T13 - R12: offline client verification + third-party bundle.
-- [ ] T14 - R13: hardening: export, account deletion, performance, a11y, WASM audit.
+- [x] T14 - R13: hardening: export, account deletion, performance, a11y, WASM audit.
 
 ## Route per task
 | Task | Route | Trigger evidence |
@@ -64,6 +64,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-19: T11 (R10) done via delegated writer: `sazn-proto` verdict/recipe DTOs, `sazn-client::config` and `sazn-web` (Leptos 0.7 design system from DESIGN.md tokens, shell with skip link and language/theme switchers, es/ca/en catalogs with ICU plurals, library/detail/review screens, six states, Cook Mode stub); 56 new tests (346 workspace-wide); `ci: OK`; hydrate build compiles to wasm32; Playwright/axe, server wiring, token/DOM lints and insta snapshots pending; BSL-1.0 allowed (ADR-0014).
 - 2026-12-19: T12 (R11) done via delegated writer: Cook Mode web (always-on screen, concurrent timers with absolute `ends_at_epoch_s` and sticky `aria-live="assertive"` bar, persistent non-blocking safety pill, wake lock with graceful fallback, resumable offline session behind `CookSessionStore` with memory store in tests, 24-40 px text scale, 64 px targets); 32 new tests (378 workspace-wide); `ci: OK`; `rexie` IndexedDB not wired (crate unavailable offline), real-browser E2E pending.
 - 2026-12-19: T13 (R12) done via delegated writer: `sazn-client` offline verdict verification (`VerdictStore` behind a trait, embedded pubkey key-id check, signed-receipt verification, engine-version mismatch and 7-day staleness downgrade to Unknown) + third-party bundle CLI `sazn-verify` in `sazn-receipt` with integration tests spawning the binary; Cook Mode pill shows the verified cache only; 22 new tests (400 workspace-wide); `ci: OK`; `rexie` IndexedDB backend and real-browser E2E pending.
+- 2026-12-19: T14 (R13) done via delegated writer: data export and idempotent account deletion with pseudonymized ledger in `sazn-server::account`, a11y audit fixes in `sazn-web` (contrast tokens, aria-disabled stepper, role=group, visually hidden headings), hydrate wasm 257,560 B gzip, and RS-12 WASM audit `scripts/audit-wasm.sh` (no KKG markers in the client artifact); 413 workspace tests; Postgres integration tests ran for real (5/5); `ci: OK`; axe/Lighthouse/wasm-opt and manual screen-reader pass pending.
 
 ## Next step
-T14 - R13: hardening: export, account deletion, performance, a11y, WASM audit.
+R0-R13 complete. Later phases (R14+) only if the user requests them.

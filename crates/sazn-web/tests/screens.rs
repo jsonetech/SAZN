@@ -801,6 +801,86 @@ fn cook_wake_lock_fallback_is_explained_not_fatal() {
 }
 
 #[test]
+fn detail_servings_stepper_stops_acting_at_its_limits() {
+    let at_max = render(Locale::Es, || {
+        view! {
+            <RecipeDetailScreen
+                state=ScreenState::Content
+                detail=Some(sample_detail(
+                    SafetyStatus::Safe,
+                    RtsLabel::Verified,
+                    VerdictFreshness::Fresh,
+                ))
+                servings=24
+            />
+        }
+    });
+    assert!(at_max.contains("aria-disabled=\"true\""), "{at_max}");
+    assert!(at_max.contains("?servings=23"), "{at_max}");
+    assert!(!at_max.contains("?servings=25"), "{at_max}");
+
+    let in_range = render(Locale::Es, || {
+        view! {
+            <RecipeDetailScreen
+                state=ScreenState::Content
+                detail=Some(sample_detail(
+                    SafetyStatus::Safe,
+                    RtsLabel::Verified,
+                    VerdictFreshness::Fresh,
+                ))
+                servings=4
+            />
+        }
+    });
+    // Only the truly disabled control says so; an enabled link never claims
+    // aria-disabled="false".
+    assert!(!in_range.contains("aria-disabled"), "{in_range}");
+    assert!(in_range.contains("?servings=3"), "{in_range}");
+    assert!(in_range.contains("?servings=5"), "{in_range}");
+}
+
+#[test]
+fn ratings_are_named_by_hidden_text_not_a_generic_aria_label() {
+    let html = render(Locale::Es, || {
+        view! {
+            <RecipeDetailScreen
+                state=ScreenState::Content
+                detail=Some(sample_detail(
+                    SafetyStatus::Warning,
+                    RtsLabel::Review,
+                    VerdictFreshness::Fresh,
+                ))
+                servings=4
+            />
+        }
+    });
+    // `aria-label` on a <p> is ignored by assistive tech; the name now lives
+    // in a visually hidden span, with the decorative text hidden from AT.
+    assert!(html.contains("class=\"visually-hidden\""), "{html}");
+    assert!(html.contains("Valoración media: 4,5 sobre 5"), "{html}");
+    assert!(!html.contains("data-small\" aria-label"), "{html}");
+}
+
+#[test]
+fn cook_has_a_level_one_heading_for_the_recipe() {
+    let html = render(Locale::Es, || {
+        view! {
+            <CookModeScreen
+                state=ScreenState::Content
+                session=cook_session()
+                steps=cook_steps()
+                ingredients=cook_ingredients()
+                safety=cook_safety()
+                now_epoch_s=1_700_000_000
+            />
+        }
+    });
+    assert!(html.contains("<h1"), "cook needs an h1: {html}");
+    assert!(html.contains("Crema catalana"), "{html}");
+    assert!(html.contains("visually-hidden"), "{html}");
+}
+
+#[test]
 fn theme_switcher_offers_the_three_themes() {
     let html = render_page(
         PageData::Library {

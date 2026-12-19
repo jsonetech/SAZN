@@ -100,9 +100,10 @@ pub fn ReviewList(
         let text = centi_stars(locale, average);
         let aria = t_args(locale, "library.rating_label", &[("rating", &text)]);
         view! {
-            <p class="review-list__aggregate data-readout" aria-label=aria>
+            <p class="review-list__aggregate data-readout">
                 <Icon name=IconName::Star/>
-                <span>{text}</span>
+                <span aria-hidden="true">{text}</span>
+                <span class="visually-hidden">{aria}</span>
                 <span class="data-small">{t_plural(locale, "review.count", summary.count)}</span>
             </p>
         }
@@ -115,9 +116,10 @@ pub fn ReviewList(
             view! {
                 <li class="clay-panel review-list__item">
                     <p class="review-list__author data-small">{review.author_alias}</p>
-                    <p class="review-list__rating data-small" aria-label=rating_aria>
+                    <p class="review-list__rating data-small">
                         <Icon name=IconName::Star/>
-                        <span>{rating}</span>
+                        <span aria-hidden="true">{rating}</span>
+                        <span class="visually-hidden">{rating_aria}</span>
                     </p>
                     <p class="review-list__text">{review.text}</p>
                 </li>

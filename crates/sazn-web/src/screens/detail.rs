@@ -148,9 +148,10 @@ fn reviews_section(
             let text = centi_stars(locale, average);
             let aria = t_args(locale, "library.rating_label", &[("rating", &text)]);
             view! {
-                <p class="data-readout" aria-label=aria>
+                <p class="data-readout">
                     <Icon name=IconName::Star/>
-                    <span>{text}</span>
+                    <span aria-hidden="true">{text}</span>
+                    <span class="visually-hidden">{aria}</span>
                     <span class="data-small">{t_plural(locale, "review.count", summary.count)}</span>
                 </p>
             }
@@ -184,9 +185,10 @@ fn detail_content(detail: RecipeDetail, servings: u32, locale: Locale) -> impl I
         let text = centi_stars(locale, rating);
         let aria = t_args(locale, "library.rating_label", &[("rating", &text)]);
         view! {
-            <p class="detail-hero__rating data-small" aria-label=aria>
+            <p class="detail-hero__rating data-small">
                 <Icon name=IconName::Star/>
-                <span>{text}</span>
+                <span aria-hidden="true">{text}</span>
+                <span class="visually-hidden">{aria}</span>
             </p>
         }
     });

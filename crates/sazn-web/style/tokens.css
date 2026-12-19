@@ -16,12 +16,14 @@
   /* -- Text -- */
   --text-primary:   #1F1B16;
   --text-secondary: #5C5348;
-  --text-muted:     #8A7F72;
+  /* 5.1:1 or better on every light surface (WCAG AA for body text). */
+  --text-muted:     #6B6156;
   --text-inverse:   #FBF7F2;
 
   /* -- Terracotta accent (brand) -- */
   --brand:       #C2410C;
-  --brand-hover: #D9541C;
+  /* Darker than --brand: hover keeps AA as text and under --text-inverse. */
+  --brand-hover: #A93610;
   --brand-dim:   #9A3412;
   --brand-text:  #9A3412;
   --brand-glow:  rgba(194,65,12,0.20);
@@ -89,7 +91,8 @@
   --surface-hairline: rgba(255,255,255,0.12);
   --text-primary:   #F3EDE4;
   --text-secondary: #BDB3A5;
-  --text-muted:     #8A7F72;
+  /* 5.6:1 on the elevated surface: AA on every dark surface. */
+  --text-muted:     #A99E90;
   --text-inverse:   #17140F;
   --brand:       #FB923C;
   --brand-hover: #FDBA74;
@@ -104,27 +107,37 @@
 /* -- High contrast -- */
 :root[data-theme="hc"] {
   --surface-canvas:#000000; --surface-clay:#0A0A0A; --surface-hairline:#FFFFFF;
+  --surface-elevated:#0A0A0A; --surface-inset:#141414;
   --text-primary:#FFFFFF; --text-secondary:#E6E6E6;
-  --brand:#FFD60A; --brand-text:#FFD60A;
+  /* Muted stays AA on black and on the inset surface. */
+  --text-muted:#B3B3B3;
+  /* Primary buttons are yellow: their text must be black (14.9:1). */
+  --text-inverse:#000000;
+  --brand:#FFD60A; --brand-text:#FFD60A; --brand-hover:#FFE45C;
   --success:#00FF88; --warning:#FFD60A; --danger:#FF6B6B; --info:#FFFFFF;
   --focus-ring:#FFFFFF;
+  --glass-tint-light: rgba(10,10,10,0.85); --glass-border-light:#FFFFFF;
 }
 
 /* System-level preferences apply when the user has not chosen a theme. */
 @media (prefers-contrast: more) {
   :root:not([data-theme]) {
     --surface-canvas:#000000; --surface-clay:#0A0A0A; --surface-hairline:#FFFFFF;
+    --surface-elevated:#0A0A0A; --surface-inset:#141414;
     --text-primary:#FFFFFF; --text-secondary:#E6E6E6;
-    --brand:#FFD60A; --brand-text:#FFD60A;
+    --text-muted:#B3B3B3;
+    --text-inverse:#000000;
+    --brand:#FFD60A; --brand-text:#FFD60A; --brand-hover:#FFE45C;
     --success:#00FF88; --warning:#FFD60A; --danger:#FF6B6B; --info:#FFFFFF;
     --focus-ring:#FFFFFF;
+    --glass-tint-light: rgba(10,10,10,0.85); --glass-border-light:#FFFFFF;
   }
 }
 
 /* -- Cook Mode (forced override, independent of the system theme) -- */
 :root[data-cook="true"] {
   --surface-canvas:#0F0D0A; --surface-clay:#1A1611; --surface-elevated:#241F18;
-  --text-primary:#FAF6F0; --text-secondary:#BDB3A5; --text-muted:#8A7F72;
+  --text-primary:#FAF6F0; --text-secondary:#BDB3A5; --text-muted:#A69B8D;
   --cook-step-number:#FB923C; --cook-timer-active:#FB923C;
   --cook-timer-finished:#3FB950; --cook-timer-danger:#FF7B72;
   --cook-safety-warning:#FBBF24; --cook-safety-unknown:#BDB3A5; --cook-safety-safe:#4ADE80;

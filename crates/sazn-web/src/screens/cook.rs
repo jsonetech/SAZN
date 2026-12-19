@@ -85,6 +85,9 @@ pub fn CookModeScreen(
             class="cook"
             style=move || format!("--cook-text-px: {}", session_signal.get().text_size_px)
         >
+            // Every page needs a level-1 heading; Cook Mode hides it visually
+            // because the step text is the only thing that should be seen.
+            <h1 class="visually-hidden">{move || session_signal.get().recipe_title}</h1>
             <SafetyPersistPill safety=safety/>
             <CookResumeBanner resumable=resumable total=total_steps resume=resume/>
             <header class="cook-header">

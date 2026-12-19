@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::http::header::HeaderName;
 use axum::http::Request;
 use axum::middleware;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::request_id::{
@@ -52,6 +52,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/health/ready", get(health::readiness))
         .route("/api/entitlements", get(handlers::entitlements))
         .route("/api/usage", get(handlers::usage))
+        .route("/api/account/export", get(handlers::account_export))
+        .route("/api/account", delete(handlers::account_delete))
         .route("/api/safety/evaluate", post(handlers::safety_evaluate))
         .route("/api/import/url", post(handlers::import_url))
         .route("/api/import/text", post(handlers::import_text))
@@ -400,6 +402,42 @@ mod tests {
         )?);
         let response = send(&mut app, request).await;
         // Reaches the database (503) rather than a 403: RS-09.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn account_export_requires_auth_and_reaches_the_database() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        // Without a token: 401, the export never runs.
+        let response = send(&mut app, get("/api/account/export")?).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        // With a token: authenticated, then the database is the only blocker.
+        let response = send(&mut app, bearer(get("/api/account/export")?)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn account_delete_is_delete_only_and_requires_auth() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let response = send(&mut app, get("/api/account")?).await;
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let request = bearer(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/account")
+                .body(Body::empty())?,
+        );
+        let response = send(&mut app, request).await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         Ok(())
     }

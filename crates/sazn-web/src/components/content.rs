@@ -64,9 +64,10 @@ pub fn RecipeCard(
         let text = centi_stars(locale, rating);
         let aria = t_args(locale, "library.rating_label", &[("rating", &text)]);
         view! {
-            <span class="recipe-card__rating data-small" aria-label=aria>
+            <span class="recipe-card__rating data-small">
                 <Icon name=IconName::Star/>
-                <span>{text}</span>
+                <span aria-hidden="true">{text}</span>
+                <span class="visually-hidden">{aria}</span>
             </span>
         }
     });
@@ -214,13 +215,18 @@ pub fn ServingsStepper(
     let decrease = servings.saturating_sub(1).max(min);
     let increase = servings.saturating_add(1).min(max);
     let value = t_plural(locale, "meta.servings", servings);
+    // A control at its limit is not actionable: no href, and it says so.
+    let decrease_href = (servings > min).then(|| format!("{recipe_href}?servings={decrease}"));
+    let increase_href = (servings < max).then(|| format!("{recipe_href}?servings={increase}"));
+    let decrease_disabled = decrease_href.is_none().then_some("true");
+    let increase_disabled = increase_href.is_none().then_some("true");
     view! {
         <div class="servings" role="group" aria-label=template(locale, "detail.servings_label")>
             <a
                 class="servings__button"
-                href=format!("{recipe_href}?servings={decrease}")
+                href=decrease_href
                 aria-label=template(locale, "detail.servings_decrease")
-                aria-disabled=(servings <= min).to_string()
+                aria-disabled=decrease_disabled
             >
                 "-"
             </a>
@@ -229,9 +235,9 @@ pub fn ServingsStepper(
             </output>
             <a
                 class="servings__button"
-                href=format!("{recipe_href}?servings={increase}")
+                href=increase_href
                 aria-label=template(locale, "detail.servings_increase")
-                aria-disabled=(servings >= max).to_string()
+                aria-disabled=increase_disabled
             >
                 "+"
             </a>
@@ -273,7 +279,7 @@ pub fn SafetySnapshot(
                 &[("status", &status_text), ("members", &members)],
             );
             Some(view! {
-                <div class="safety-snapshot__item" data-testid="household-safety" aria-label=aria>
+                <div class="safety-snapshot__item" data-testid="household-safety" role="group" aria-label=aria>
                     <dt class="data-small">{template(locale, "detail.household_label")}</dt>
                     <dd class=format!("safety-snapshot__status data-readout safety-snapshot__status--{status_class}")>
                         {status_text}
@@ -291,7 +297,7 @@ pub fn SafetySnapshot(
     };
     view! {
         <dl class="safety-snapshot">
-            <div class="safety-snapshot__item" data-testid="vcr" aria-label=vcr_aria>
+            <div class="safety-snapshot__item" data-testid="vcr" role="group" aria-label=vcr_aria>
                 <dt class="data-small">{template(locale, "detail.vcr_label")}</dt>
                 <dd class="data-readout">{vcr_text}</dd>
                 <dd class="data-small">{template(locale, "detail.vcr_note")}</dd>
