@@ -1,0 +1,14 @@
+[package]
+name = "sazn-kkg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Secret SAZN knowledge: ingredient ontology, EU allergens, substitutions (no_std + alloc)."
+
+[dependencies]
+
+[lints]
+workspace = true

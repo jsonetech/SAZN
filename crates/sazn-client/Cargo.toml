@@ -1,0 +1,14 @@
+[package]
+name = "sazn-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN client state, IndexedDB persistence and sync queue (WASM)."
+
+[dependencies]
+
+[lints]
+workspace = true

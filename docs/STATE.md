@@ -1,0 +1,26 @@
+# STATE
+
+- Fase actual: R0 (completa, pendiente de commit) | Última verificación: 2026-12-19
+- Hecho y VERIFICADO:
+  - `Cargo.toml` raíz (template BLUEPRINT + `cargo_metadata`/`anyhow`) — `cargo check --workspace` pasa
+  - Los 10 crates del workspace con manifests y raíces `lib.rs`/`main.rs`
+  - `xtask/src/arch.rs` con las 7 reglas — `cargo run -p xtask -- arch` pasa
+  - `sazn-core` compila a wasm32-unknown-unknown sin std
+  - LICENSE-MIT creado; LICENSE (Apache-2.0) y LICENSE-APACHE conservados
+  - `/docs` de proceso completo: PLAN, ARCHITECTURE, DECISIONS, TODO, SECURITY, PRIVACY, EVALS, METRICS, RUNBOOK, LICENSES, TRUST, SOCIAL
+  - `deny.toml` con allowlist de licencias — `cargo deny check bans sources licenses` pasa
+  - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` y `cargo test --workspace --locked` pasan
+  - CI local: `scripts/ci.ps1`
+- Hecho SIN verificar:
+  - Nada aún
+- En curso:
+  - Commit de R0; siguiente: R1 (ya verde) → R2 cuantización
+- Bloqueos / dudas abiertas:
+  - ADR-0003 licencia final (humano)
+  - ADR-0006 fuente de `nexus-acp` (humano; bloquea R8)
+- Decisiones nuevas (→ DECISIONS.md):
+  - ADR-0001 … ADR-0011
+- Comandos que pasan:
+  - los seis comandos del Definition of Done
+- Deuda técnica conocida:
+  - 37 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)

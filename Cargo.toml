@@ -1,0 +1,157 @@
+# ============================================================================
+# SAZN — Workspace raíz
+# Árbitro de versiones. Prohibido declarar versiones fuera de este archivo.
+# Renombrado: SAZÓN → SAZN (sin tilde, ASCII, válido como crate name).
+# ============================================================================
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/sazn-core",       # no_std + alloc: cantidades, unidades, escalado, detectores
+    "crates/sazn-kkg",        # no_std + alloc: ontología, alérgenos, sustituciones   ← SECRETO
+    "crates/sazn-safety",     # no_std + alloc: motor determinista, HCS, Sanity, RTS  ← SECRETO
+    "crates/sazn-receipt",    # tipos de recibo + verificación (deps: nexus-acp)
+    "crates/sazn-proto",      # DTOs del wire, compartidos cliente/servidor
+    "crates/sazn-server",     # Axum + sqlx + orquestador                             ← SECRETO
+    "crates/sazn-client",     # estado local, IndexedDB, cola de sync (wasm)
+    "crates/sazn-web",        # Leptos SSR + hydrate
+    "crates/sazn-nexus",      # cliente HTTP del trust layer
+    "xtask",                  # gates de arquitectura
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/jsonetech/SAZN"
+authors = ["jsonetech"]
+
+# ---------------------------------------------------------------------------
+# DECISIÓN DE EDICIÓN Y RESOLVER (registrar en docs/DECISIONS.md)
+#
+# edition 2021 + resolver 2: es lo que NexusZT usa a nivel de workspace
+# (verificado). NexusZT tiene edition 2024 solo en nexus-sentinel.
+#
+# 🔴 TRAMPA CONOCIDA Y VERIFICADA: bajo edition 2021, Cargo IGNORA
+# `default-features = false` en dependencias heredadas del workspace.
+# El comentario literal de nx-assurance/Cargo.toml lo documenta.
+#
+# Consecuencia: los crates no_std (sazn-core, sazn-kkg, sazn-safety)
+# declaran sus dependencias DIRECTAMENTE con default-features = false,
+# NO vía `dep.workspace = true`. El gate `assert_no_std_paths` lo verifica.
+# ---------------------------------------------------------------------------
+
+[workspace.dependencies]
+# --- Cripto: MISMO proveedor que NexusZT (verificado 1.20.0) ---
+aws-lc-rs        = { version = "1.20.0", default-features = false }
+ed25519-dalek    = { version = "2", default-features = false, features = ["alloc", "zeroize"] }
+sha2             = { version = "0.10", default-features = false }
+zeroize          = { version = "1", default-features = false, features = ["derive"] }
+
+# --- Serialización: coincide con nexus-acp (preserve_order verificado) ---
+serde            = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json       = { version = "1", default-features = false, features = ["alloc", "preserve_order"] }
+thiserror        = { version = "2", default-features = false }
+
+# --- Tooling interno (xtask) ---
+anyhow           = { version = "1" }
+cargo_metadata   = { version = "0.23" }
+
+# --- Tipos compartidos con NexusZT ---
+# ⚠️ VERIFICAR ANTES DE USAR: ¿nexus-acp está publicado en crates.io, tiene tag
+# estable, o solo es consumible por path? Sin resolver esto, sazn-receipt no
+# compila y el contrato compartido se cae a JSON duplicado a mano.
+# nexus-acp = { git = "https://github.com/jsonetech/NexusZT", tag = "vX.Y.Z" }
+
+# --- Servidor (solo sazn-server) ---
+tokio            = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+axum             = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "tower-log"] }
+tower            = { version = "0.5" }
+tower-http       = { version = "0.6", features = ["trace", "cors", "limit", "timeout", "request-id"] }
+sqlx             = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+reqwest          = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+tracing          = { version = "0.1" }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid             = { version = "1", features = ["v4", "serde"] }
+chrono           = { version = "0.4", default-features = false, features = ["serde", "clock"] }
+openidconnect    = { version = "4" }
+jsonwebtoken     = { version = "9" }
+governor         = { version = "0.8" }          # rate limit
+scraper          = { version = "0.20" }         # JSON-LD / microdatos
+url              = { version = "2" }
+ipnet            = { version = "2" }            # SSRF
+hickory-resolver = { version = "0.25" }         # DNS re-validation
+
+# --- Cliente web (solo sazn-web / sazn-client) ---
+leptos           = { version = "0.7" }          # ⚠️ VERIFICAR versión estable
+leptos_axum      = { version = "0.7" }
+leptos_router    = { version = "0.7" }
+wasm-bindgen     = { version = "0.2" }
+web-sys          = { version = "0.3" }
+js-sys           = { version = "0.3" }
+gloo-timers      = { version = "0.3", features = ["futures"] }
+rexie            = { version = "0.6" }          # IndexedDB
+console_error_panic_hook = { version = "0.1" }
+
+# --- Tests y benches ---
+proptest         = { version = "1" }
+insta            = { version = "1", features = ["json"] }
+criterion        = { version = "0.5", default-features = false }
+tokio-test       = { version = "0.4" }
+
+# ---------------------------------------------------------------------------
+# Perfiles
+# ---------------------------------------------------------------------------
+[profile.dev]
+debug = 1                 # line tables; sin inspección fina de variables
+incremental = false       # misma decisión que NexusZT PR #24: disco antes que velocidad
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = false             # 🔴 los símbolos son necesarios para perf/flamegraph
+panic = "unwind"          # el servidor debe poder recuperar un handler
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"           # tamaño antes que velocidad en el cliente
+lto = "fat"
+panic = "abort"           # sin unwind en wasm
+strip = true
+
+[profile.bench]
+inherits = "release"
+debug = 1                 # perf necesita line tables
+
+# ---------------------------------------------------------------------------
+# Lints de workspace — el estándar NexusZT, sin excepción
+# ---------------------------------------------------------------------------
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# 🔴 Los cuatro que NexusZT mantiene en cero en receipt.rs (1.440 líneas)
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+# 🔴 El defecto verificado en proxy.rs:1570/1583/1593
+mutex_atomic = "deny"
+await_holding_lock = "deny"
+# Higiene de dominio
+float_cmp = "deny"              # RS-04: no hay floats que comparar
+cast_possible_truncation = "deny"
+indexing_slicing = "deny"
+integer_division = "warn"
+missing_errors_doc = "deny"
+missing_panics_doc = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"           # usar tracing
+print_stderr = "deny"

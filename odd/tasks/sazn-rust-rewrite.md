@@ -1,0 +1,56 @@
+# SAZN Rust rewrite - full build (R0-R13)
+
+## Objective
+Implement the SAZN Rust workspace described by `docs/BLUEPRINT.md`, `docs/SAFETY.md` and `docs/DESIGN.md`, phase by phase in the mandatory order R0 -> R13, verifying every phase before moving on.
+
+## Problem / Why
+SAZN is a cooking app with verifiable food-safety verdicts. The docs are the complete build contract; this feature document tracks execution so an interrupted session can resume from the next unfinished task.
+
+## Scope
+- In scope: the Rust workspace, xtask architecture gate, `sazn-core`, `sazn-kkg`, `sazn-safety`, `sazn-proto`, `sazn-receipt`, `sazn-nexus`, `sazn-server`, `sazn-client`, `sazn-web`, plus process docs required by BLUEPRINT §3.1.
+- Out of scope: phases R14+ (voice, Stripe products, social layer, marketplace) until R13 is accepted; live NexusZT endpoint work in an external repo (tracked, not built here).
+
+## Constraints
+- Root `Cargo.toml` is the only version arbiter; edition 2021 + resolver 2; rust-version 1.90.
+- `no_std` crates declare dependencies directly (edition-2021 `default-features` trap).
+- All numbers integers; no `unwrap`/`expect`/`panic!`/`todo!`; no `unsafe`; secrets never reach client crates.
+- Precedence: safety & privacy > SAFETY.md > TRUST.md > BLUEPRINT.md > agent preference.
+- TDD mode: off (no project/session TDD configuration exists yet); runner `cargo test`. Functional checks are still mandatory.
+
+## Tasks (stable IDs)
+- [ ] T01 - R0: licenses, folder `/docs` complete, workspace skeleton, local CI; `cargo check --workspace` passes.
+- [ ] T02 - R1: `xtask arch` with the 7 rules; empty `no_std` `sazn-core`; gate passes; core builds to wasm32.
+- [ ] T03 - R2: quantization types (`ConfidenceBp`, `Quantity`, `MicroUsd`, `CentiStars`, `DeciCelsius`, `MilliUnit`, `Seconds`, `EpochSecs`, `EpochMs`) with >= 40 fixtures.
+- [ ] T04 - R3: `sazn-core` normalizer, scaling, units, detectors with >= 30 realistic fixtures + proptest.
+- [ ] T05 - R4: `sazn-kkg` ontology >= 600 ingredients + 14 EU allergens; `canonical_id` resolves or returns `None`.
+- [ ] T06 - R5: `sazn-safety` server-side engine + Sanity + HCS diagnostic + RTS; coverage >= 90% on critical lines.
+- [ ] T07 - R6: `sazn-server` Axum + OIDC + sqlx + rate limit + SSRF + PolicyEngine + credits ledger.
+- [ ] T08 - R7: structured import (JSON-LD -> microdata) without AI.
+- [ ] T09 - R8: `sazn-nexus` + `sazn-receipt`; receipt emitted, chained and verified (NexusZT endpoint lives outside this repo).
+- [ ] T10 - R9: AI capabilities + registry + guards + evals.
+- [ ] T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.
+- [ ] T12 - R11: Cook Mode web with multiple timers, wake lock, offline, resumable session.
+- [ ] T13 - R12: offline client verification + third-party bundle.
+- [ ] T14 - R13: hardening: export, account deletion, performance, a11y, WASM audit.
+
+## Route per task
+| Task | Route | Trigger evidence |
+|---|---|---|
+| T01 | inline + delegated slices | workspace skeleton is mechanical config; mapping already done from docs |
+| T02 | inline | gate source is fully specified in BLUEPRINT |
+| T03+ | delegated writers where the merge is clean | writer trigger: 2+ non-trivial files per phase |
+
+## Acceptance criteria
+Every task closes only when its phase gate passes:
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- `cargo test --workspace --locked`
+- `cargo run -p xtask -- arch`
+- `cargo deny check bans sources licenses`
+- `cargo build -p sazn-core --target wasm32-unknown-unknown`
+
+## Progress
+- 2026-12-19: feature document created. Starting T01 (R0).
+
+## Next step
+T01 - create workspace skeleton and local CI.
