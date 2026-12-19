@@ -54,6 +54,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/usage", get(handlers::usage))
         .route("/api/safety/evaluate", post(handlers::safety_evaluate))
         .route("/api/import/url", post(handlers::import_url))
+        .route("/api/import/text", post(handlers::import_text))
         .route(
             "/api/shopping/{list_id}/events",
             get(handlers::shopping_events),
@@ -328,6 +329,59 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = body_string(response).await?;
         assert!(body.contains("SSRF_BLOCKED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn import_text_rejects_unsupported_content_type_before_the_database(
+    ) -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/import/text",
+            "{\"text\":\"<html></html>\",\"content_type\":\"image/png\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(body_string(response)
+            .await?
+            .contains("IMPORT_UNSUPPORTED_CONTENT_TYPE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn import_text_rejects_oversized_text_before_the_database() -> Result<(), Box<dyn Error>>
+    {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let text = "a".repeat(MAX_BODY_BYTES + 1);
+        let body = format!("{{\"text\":\"{text}\"}}");
+        let request = bearer(post_json("/api/import/text", &body)?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn import_text_with_a_valid_request_reaches_the_database() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/import/text",
+            "{\"text\":\"<html></html>\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        // Reaches the database (503) rather than being rejected earlier.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         Ok(())
     }
 

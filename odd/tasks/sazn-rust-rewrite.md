@@ -25,7 +25,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T05 - R4: `sazn-kkg` ontology >= 600 ingredients + 14 EU allergens; `canonical_id` resolves or returns `None`.
 - [x] T06 - R5: `sazn-safety` server-side engine + Sanity + HCS diagnostic + RTS; coverage >= 90% on critical lines.
 - [x] T07 - R6: `sazn-server` Axum + OIDC + sqlx + rate limit + SSRF + PolicyEngine + credits ledger.
-- [ ] T08 - R7: structured import (JSON-LD -> microdata) without AI.
+- [x] T08 - R7: structured import (JSON-LD -> microdata) without AI.
 - [ ] T09 - R8: `sazn-nexus` + `sazn-receipt`; receipt emitted, chained and verified (NexusZT endpoint lives outside this repo).
 - [ ] T10 - R9: AI capabilities + registry + guards + evals.
 - [ ] T11 - R10: `sazn-web` design system + shell + i18n + library + detail + review.
@@ -58,6 +58,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-19: T05 (R4) done via delegated writer: `sazn-kkg` with 613 ingredients, 2014 unique es/ca/en synonyms, 14 EU allergens, conservative `resolve` (exact -> singular/plural -> guarded approximate, else `None`); 14 tests; six DoD commands pass (`ci: OK`).
 - 2026-12-19: T06 (R5) done via delegated writer: `sazn-safety` engine with golden rule (Unknown without resolved id or >= 7000 bp), Sanity/HCS/RTS, verdict serde; 25 tests (24 unit + 12-row golden integration); six DoD commands pass (`ci: OK`); coverage not measured (`cargo llvm-cov` not installed).
 - 2026-12-19: T07 (R6) done via delegated writer: `sazn-server` Axum/OIDC/sqlx/rate-limit/SSRF/PolicyEngine/credits; 62 unit tests + 2 DB integration tests skipped without `DATABASE_URL`; `ci: OK` after adding CDLA-Permissive-2.0 to deny.toml (ADR-0013); Testcontainers and signed OIDC golden token pending.
+- 2026-12-19: T08 (R7) done via delegated writer: `sazn-server::import` with JSON-LD (schema.org, @graph, HowToStep flattening) then microdata fallback, robots.txt (RFC 9309 subset), MIME allowlist and 2 MiB cap; confidence 9500/8500 capped at 4000 when suspicious; 52 new unit tests + 1 DB-backed; `ci: OK`; redirect-hop robots checks and charset handling documented as limitations.
 
 ## Next step
-T08 - R7: structured import (JSON-LD -> microdata) without AI.
+T09 - R8: `sazn-nexus` + `sazn-receipt`; receipt emitted, chained and verified (NexusZT endpoint lives outside this repo; blocked by ADR-0006 nexus-acp source decision).

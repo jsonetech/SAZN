@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::header::{self, HeaderName};
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use sazn_core::num::MicroUsd;
@@ -20,7 +20,9 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::credits::{self, LedgerQueryError};
 use crate::error::AppError;
+use crate::import::{self, ImportedRecipe};
 use crate::policy::{Capability, Plan, PlanLimits, PolicyDecision, Usage};
+use crate::ssrf::MAX_BODY_BYTES;
 use crate::state::AppState;
 
 /// Placeholder cost estimate for one recipe import, in micro-USD.
@@ -74,13 +76,29 @@ pub struct ImportUrlRequest {
     pub url: String,
 }
 
-/// Result of a guarded fetch. Parsing lands with R7.
+/// Result of a URL import.
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportUrlResponse {
-    /// Body bytes fetched (bounded by the SSRF policy).
-    pub fetched_bytes: usize,
-    /// Allowlisted content type.
-    pub content_type: String,
+    /// Final URL after redirects.
+    pub url: String,
+    /// Parsed recipe.
+    pub recipe: ImportedRecipe,
+}
+
+/// Request body for text import.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImportTextRequest {
+    /// HTML or JSON-LD payload.
+    pub text: String,
+    /// MIME type of `text`; defaults to `text/html`.
+    pub content_type: Option<String>,
+}
+
+/// Result of a text import.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportTextResponse {
+    /// Parsed recipe.
+    pub recipe: ImportedRecipe,
 }
 
 /// Entitlements for the authenticated user.
@@ -154,27 +172,85 @@ pub async fn safety_evaluate(
     }))
 }
 
-/// Imports a recipe from a URL through the SSRF guard.
+/// Imports a recipe from a URL through the SSRF guard and `robots.txt`.
 ///
 /// # Errors
 ///
-/// Returns `400` for an invalid or blocked URL, `403` when the plan or the
-/// credit balance denies the call, and `503` when Postgres is unreachable.
+/// Returns `400` for an invalid or blocked URL, `403` when the plan denies the
+/// call or `robots.txt` disallows the page, `422` when the page has no
+/// structured recipe, and `503` when Postgres is unreachable.
 pub async fn import_url(
     State(state): State<Arc<AppState>>,
     AuthUser { subject }: AuthUser,
     payload: Result<Json<ImportUrlRequest>, JsonRejection>,
 ) -> Result<Json<ImportUrlResponse>, AppError> {
-    let Json(request) = payload.map_err(|rejection| AppError::BadRequest {
-        detail: rejection.body_text(),
-    })?;
+    let Json(request) = payload.map_err(|rejection| json_rejection(&rejection))?;
     let url = Url::parse(&request.url).map_err(|error| AppError::BadRequest {
         detail: format!("invalid url: {error}"),
     })?;
     // Cheap SSRF rejection before any database or network work.
     state.fetcher.policy().check_url(&url)?;
-    let plan = load_plan(&state.db, &subject).await?;
-    let account = credits::load_account(&state.db, &subject)
+    check_import_allowed(&state, &subject).await?;
+    import::ensure_robots_allowed(state.fetcher.as_ref(), &url).await?;
+    let document = state.fetcher.fetch(&url).await?;
+    if document.url != url {
+        // A redirect must not bypass robots.txt for the page actually read.
+        import::ensure_robots_allowed(state.fetcher.as_ref(), &document.url).await?;
+    }
+    let recipe = import::parse_recipe(&document.body, &document.content_type)?;
+    Ok(Json(ImportUrlResponse {
+        url: document.url.to_string(),
+        recipe,
+    }))
+}
+
+/// Imports a recipe from pasted HTML or JSON-LD.
+///
+/// The text is bounded by the same 2 MiB the fetcher enforces and by the
+/// parser's MIME allowlist; this route never touches the network.
+///
+/// # Errors
+///
+/// Returns `413` when the text exceeds the bound, `415` for a MIME type the
+/// importer cannot read, `422` when no structured recipe is present, `403`
+/// when the plan denies the call and `503` when Postgres is unreachable.
+pub async fn import_text(
+    State(state): State<Arc<AppState>>,
+    AuthUser { subject }: AuthUser,
+    payload: Result<Json<ImportTextRequest>, JsonRejection>,
+) -> Result<Json<ImportTextResponse>, AppError> {
+    let Json(request) = payload.map_err(|rejection| json_rejection(&rejection))?;
+    let content_type = request
+        .content_type
+        .unwrap_or_else(|| "text/html".to_owned());
+    import::check_content_type(&content_type)?;
+    if request.text.len() > MAX_BODY_BYTES {
+        return Err(AppError::PayloadTooLarge {
+            limit_bytes: MAX_BODY_BYTES,
+        });
+    }
+    check_import_allowed(&state, &subject).await?;
+    let recipe = import::parse_recipe(request.text.as_bytes(), &content_type)?;
+    Ok(Json(ImportTextResponse { recipe }))
+}
+
+/// Maps a JSON extraction failure, keeping the payload-limit status.
+fn json_rejection(rejection: &JsonRejection) -> AppError {
+    if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        AppError::PayloadTooLarge {
+            limit_bytes: MAX_BODY_BYTES,
+        }
+    } else {
+        AppError::BadRequest {
+            detail: rejection.body_text(),
+        }
+    }
+}
+
+/// Enforces the plan's import allowance and the credit balance.
+async fn check_import_allowed(state: &AppState, subject: &str) -> Result<(), AppError> {
+    let plan = load_plan(&state.db, subject).await?;
+    let account = credits::load_account(&state.db, subject)
         .await
         .map_err(ledger_error)?;
     let decision = state.policy.check_ai_capability(
@@ -184,17 +260,13 @@ pub async fn import_url(
         account.available().value(),
         MicroUsd::new(IMPORT_ESTIMATE_MICRO_USD),
     );
-    if let PolicyDecision::Denied(reason) = decision {
-        return Err(AppError::Forbidden {
+    match decision {
+        PolicyDecision::Allowed => Ok(()),
+        PolicyDecision::Denied(reason) => Err(AppError::Forbidden {
             code: reason.code,
             detail: reason.detail,
-        });
+        }),
     }
-    let document = state.fetcher.fetch(&url).await?;
-    Ok(Json(ImportUrlResponse {
-        fetched_bytes: document.body.len(),
-        content_type: document.content_type,
-    }))
 }
 
 /// SSE feed of shopping-list changes.

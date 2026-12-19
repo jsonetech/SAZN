@@ -9,6 +9,7 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::auth::AuthError;
+use crate::import::ImportError;
 use crate::ssrf::SsrfError;
 
 /// The problem document returned for every error response.
@@ -72,6 +73,9 @@ pub enum AppError {
     /// An outbound fetch was blocked by the SSRF policy.
     #[error("blocked outbound request: {0}")]
     SsrfBlocked(#[from] SsrfError),
+    /// The document could not be imported into a recipe.
+    #[error("import failed: {0}")]
+    Import(#[from] ImportError),
     /// Token verification failed.
     #[error("authentication failed: {0}")]
     Auth(#[from] AuthError),
@@ -100,6 +104,12 @@ impl AppError {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::Import(error) => match error {
+                ImportError::NoStructuredData => StatusCode::UNPROCESSABLE_ENTITY,
+                ImportError::UnsupportedContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                ImportError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+                ImportError::RobotsDenied { .. } => StatusCode::FORBIDDEN,
+            },
             Self::AuthUnavailable | Self::ServiceUnavailable { .. } | Self::Database(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -123,6 +133,7 @@ impl AppError {
             Self::AuthUnavailable | Self::Auth(AuthError::NotConfigured) => "AUTH_UNAVAILABLE",
             Self::Unauthorized { .. } | Self::Auth(_) => "UNAUTHORIZED",
             Self::SsrfBlocked(_) => "SSRF_BLOCKED",
+            Self::Import(error) => error.code(),
             Self::Database(_) => "DATABASE_UNAVAILABLE",
             Self::ServiceUnavailable { .. } => "SERVICE_UNAVAILABLE",
             Self::Internal => "INTERNAL",
@@ -138,6 +149,8 @@ impl AppError {
             StatusCode::FORBIDDEN => "Forbidden",
             StatusCode::NOT_FOUND => "Not Found",
             StatusCode::PAYLOAD_TOO_LARGE => "Payload Too Large",
+            StatusCode::UNPROCESSABLE_ENTITY => "Unprocessable Entity",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => "Unsupported Media Type",
             StatusCode::TOO_MANY_REQUESTS => "Too Many Requests",
             StatusCode::SERVICE_UNAVAILABLE => "Service Unavailable",
             _ => "Internal Server Error",
@@ -153,6 +166,7 @@ impl AppError {
             | Self::Forbidden { detail, .. }
             | Self::ServiceUnavailable { detail } => Some(detail.clone()),
             Self::SsrfBlocked(error) => Some(error.to_string()),
+            Self::Import(error) => Some(error.to_string()),
             Self::PayloadTooLarge { limit_bytes } => {
                 Some(format!("request body exceeds {limit_bytes} bytes"))
             }
@@ -214,6 +228,7 @@ mod tests {
 
     use super::AppError;
     use crate::auth::AuthError;
+    use crate::import::ImportError;
     use crate::ssrf::SsrfError;
 
     const BODY_LIMIT: usize = 16 * 1024;
@@ -306,6 +321,29 @@ mod tests {
         .await?;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(body.contains("ENTITLEMENT_REQUIRED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn import_errors_carry_their_code_and_status() -> Result<(), Box<dyn Error>> {
+        let (status, body) = body_of(AppError::Import(ImportError::NoStructuredData)).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body.contains("IMPORT_NO_STRUCTURED_DATA"));
+
+        let unsupported = ImportError::UnsupportedContentType("image/png".to_owned());
+        let (status, body) = body_of(AppError::Import(unsupported)).await?;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(body.contains("IMPORT_UNSUPPORTED_CONTENT_TYPE"));
+
+        let denied = ImportError::RobotsDenied {
+            reason: "path `/x` is disallowed".to_owned(),
+        };
+        let (status, body) = body_of(AppError::Import(denied)).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("IMPORT_ROBOTS_DENIED"));
+
+        let (status, _) = body_of(AppError::Import(ImportError::TooLarge { limit: 10 })).await?;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         Ok(())
     }
 

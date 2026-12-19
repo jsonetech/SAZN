@@ -11,6 +11,7 @@ pub mod db;
 pub mod error;
 pub mod handlers;
 pub mod health;
+pub mod import;
 pub mod layers;
 pub mod policy;
 pub mod realtime;
