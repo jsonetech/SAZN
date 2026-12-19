@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R7 (completa, pendiente de commit) | Última verificación: 2026-12-19
+- Fase actual: R8 (completa, pendiente de commit) | Última verificación: 2026-12-19
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -10,17 +10,17 @@
   - R5: `sazn-safety` con motor server-side (regla dorada), Sanity, HCS diagnóstico y RTS; 25 tests (24 unitarios + tabla dorada de 12 casos)
   - R6: `sazn-server` con Axum 0.8, OIDC, sqlx/Postgres, rate limit, guard SSRF, PolicyEngine y ledger de créditos; 62 tests unitarios + 2 de integración DB (skip sin `DATABASE_URL`)
   - R7: `sazn-server::import` (JSON-LD/microdata sin IA, robots.txt RFC 9309, confianza 9500/8500/4000, límites MIME y tamaño); 114 tests unitarios de servidor (+52 de import) + 3 de integración
+  - R8: `sazn-receipt` + `sazn-nexus` (recibos firmados, verificación Merkle, bundle auto-verificable, cliente del sidecar con mapeo de errores); 243 tests del workspace; `nexus-acp` por ruta local (ADR-0006)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R7; siguiente: R8 (`sazn-nexus` + `sazn-receipt`; bloqueado por ADR-0006)
+  - Commit de R8; siguiente: R9 (capacidades AI + registry + guards + evals)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
-  - ADR-0006 fuente de `nexus-acp` (humano; bloquea R8)
 - Decisiones nuevas (→ DECISIONS.md):
   - ADR-0001 … ADR-0013
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
-  - 16 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)
+  - 14 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)

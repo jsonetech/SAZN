@@ -31,6 +31,7 @@ ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflic
 - **Contexto:** no se pudo verificar si `nexus-acp` está publicado en crates.io, tiene tag estable o solo se consume por path.
 - **Decisión:** dejar la dependencia comentada con `⚠️ VERIFICAR`; `sazn-receipt` arranca vacío.
 - **Consecuencias:** 🔴 bloquea R8. Si solo existe por path/git, es decisión humana cómo fijarla (tag, pin de commit).
+- **Resolución (2026-12-19):** el humano eligió path local. Se usa `nexus-acp = { path = "C:/Users/sonet/Documents/GitHub/NexusZT/crates/nexus-acp", version = "0.1" }` (v0.1.0, Apache-2.0). Es la única copia en la máquina. Desbloquea R8; el path es específico de esta máquina y debe documentarse para otros entornos.
 
 ## ADR-0007 · Leptos 0.7 marcado para verificar
 - **Contexto:** el template fija `leptos = "0.7"` sin confirmar la versión estable actual.

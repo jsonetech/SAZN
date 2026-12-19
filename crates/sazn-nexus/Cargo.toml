@@ -9,6 +9,16 @@ authors.workspace = true
 description = "SAZN HTTP client for the NexusZT trust layer sidecar."
 
 [dependencies]
+# Path deps carry a version: deny.toml bans wildcard requirements.
+nexus-acp = { workspace = true }
+sazn-receipt = { path = "../sazn-receipt", version = "0.1" }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
 
 [lints]
 workspace = true

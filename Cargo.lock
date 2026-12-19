@@ -1875,6 +1875,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nexus-acp"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "no-std-compat"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2800,6 +2811,15 @@ dependencies = [
 [[package]]
 name = "sazn-nexus"
 version = "0.1.0"
+dependencies = [
+ "nexus-acp",
+ "reqwest",
+ "sazn-receipt",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "sazn-proto"
@@ -2808,6 +2828,14 @@ version = "0.1.0"
 [[package]]
 name = "sazn-receipt"
 version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "nexus-acp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "sazn-safety"
