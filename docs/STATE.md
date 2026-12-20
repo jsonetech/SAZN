@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R18 (completa, pendiente de commit) | Última verificación: 2026-12-20
+- Fase actual: R19 (completa, pendiente de commit) | Última verificación: 2026-12-20
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -21,11 +21,12 @@
   - R16: Stripe + Plus - `sazn-server::billing` (webhook firmado e idempotente, checkout/portal OIDC, suscripciones → entitlement Plus, migración `0002_billing.sql`), DTOs en `sazn-proto::billing`; 530 tests del workspace (8/8 tests DB contra Postgres real)
   - R17: cableado de cliente - `sazn-web::auth` (store detrás de trait, token redactado), `AuthGate`, `PlusActions` y `PlansScreen` sin precios, máquina de estados `LiveVoiceSession` + cliente de token, botón Speak contra server TTS con fallback al sintetizador del dispositivo; 560 tests del workspace
   - R18: slices menores - transportes HTTP wasm en `sazn-web::transport` (fetch vía web-sys para TTS/voz/billing, bearer redactado) y `POST /api/reviews` en `sazn-server` (OIDC, form o JSON, upsert por cuenta+receta, export GDPR y cascade); 581 tests del workspace (9/9 DB contra Postgres local)
+  - R19: slices menores - re-auditoría WASM RS-12 tras R14-R18 (257,544 B gzip, sin marcadores del KKG), test de token OIDC firmado válido (RS256 contra JWKS fake: acepta válido, rechaza clave ajena, expirado, issuer y audience incorrectos) y módulo `auth` que documenta `/login` como config de deploy; 586 tests del workspace
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R18; siguiente: R19 (slices menores restantes: rexie/transportes bloqueados por red, E2E de navegador, decisiones de producto)
+  - Commit de R19; siguiente: R20 (cierres restantes: rexie bloqueado por red, E2E de navegador, decisiones de producto)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
@@ -33,7 +34,7 @@
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
-  - 10 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)
+  - 9 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)
   - KKG: el plural catalán `ous` no resuelve (stem por debajo de `MIN_PLURAL_STEM_LEN`); evals: set dorado semilla de 12 recetas vs 200 por versión de modelo que exige EVALS.md
   - R10: Playwright/axe no instalados (cobertura equivalente vía SSR markup + ARIA), wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta` pendientes
   - R11: IndexedDB (`rexie`) sin conectar (store detrás de `CookSessionStore`), E2E real de navegador (Playwright/axe, modo avión) no ejecutable acá; wake lock/timers/resume cubiertos solo por tests de lógica/SSR

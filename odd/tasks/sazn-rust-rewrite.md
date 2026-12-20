@@ -38,6 +38,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T17 - R16: Stripe + Plus (billing webhook, checkout/portal, entitlement from subscription), slice of R14-R20.
 - [x] T18 - R17: client wiring for the R14-R20 group (auth token plumbing, server-TTS from web, live voice session state machine, plans screen), slice of R14-R20.
 - [x] T19 - R18: minor seams slice - wasm HTTP transports (fetch) for TTS/voice/billing clients; `POST /api/reviews`; small a11y leftovers.
+- [x] T20 - R19: remaining minor seams - RS-12 wasm re-audit after R14-R18, signed OIDC golden token test, `/login` documented as deploy configuration.
 
 ## Route per task
 | Task | Route | Trigger evidence |
@@ -76,6 +77,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-20: T17 (R16) done via delegated writer: Stripe + Plus - `sazn-server::billing` (StripeClient trait with fake + reqwest HTTP impl, HMAC-SHA256 webhook signature verification with constant-time compare and timestamp window, idempotent event processing, subscription state -> Plus entitlement, checkout/portal endpoints, migration `0002_billing.sql`) + `sazn-proto::billing` DTOs; hmac added to workspace deps; 51 new tests (530 workspace-wide); `ci: OK`; disposable Postgres 16 ran the DB suite 8/8; live Stripe never called, price IDs/grace period/redirect URLs are open product decisions.
 - 2026-12-20: T18 (R17) done via delegated writer: client wiring - `sazn-web::auth` (`AuthTokenStore` trait + memory/browser store, redacted token), `AuthGate`, `BillingClient` fake with `PlusActions` and a price-free `PlansScreen`, `LiveVoiceSession` state machine + `LiveTokenClient` fake, Speak button calling the server TTS client when signed in with device-synthesis fallback; 30 new tests (560 workspace-wide); `ci: OK`; Live API socket protocol undocumented (only state machine + token client), wasm HTTP transports and OIDC `/login` remain deployment seams.
 - 2026-12-20: T19 (R18) done via delegated writer: `sazn-web::transport` wasm fetch transports for the speech, live-token and billing clients (bearer redacted, host-tested request builders and outcome mapping) + `POST /api/reviews` in `sazn-server` (OIDC bearer, no-JS form or JSON, one review per account+recipe, migration `0003_reviews.sql`, included in the GDPR export and cascade deletion) + a11y leftovers; 21 new tests (581 workspace-wide); `ci: OK`; disposable local Postgres 16 ran the DB suite 9/9; browser E2E and the Verified-Cook account link remain pending.
+- 2026-12-20: T20 (R19) done via delegated writer: RS-12 wasm audit re-run after R14-R18 (257,544 B gzip, no KKG/safety markers), signed OIDC golden token tests (RS256 via openidconnect's own CoreRsaPrivateSigningKey against a fake JWKS: valid token accepted, wrong key/expired/wrong issuer/wrong audience rejected), and `auth` module docs stating `/login` is deployment configuration (no route invented); 5 new tests (586 workspace-wide); `ci: OK`.
 
 ## Next step
-T20 - R19: remaining minor seams (blocked-by-network items, browser E2E tooling, product decisions for the user).
+T21 - R20: final closure round (blocked-by-network items, browser E2E tooling, product decisions for the user).

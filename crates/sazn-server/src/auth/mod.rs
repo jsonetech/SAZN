@@ -3,6 +3,11 @@
 //! The server verifies tokens; it never issues them. Without a configured
 //! issuer the protected routes fail closed with `503` instead of running
 //! unauthenticated.
+//!
+//! There is deliberately no `/login` or `/callback` route here: the OIDC
+//! authorization redirect, the code exchange and session-cookie seeding are
+//! deployment configuration (identity provider plus reverse proxy), and the
+//! documentation defines no such endpoints for `sazn-server`.
 
 pub mod jwks;
 pub mod oidc;
