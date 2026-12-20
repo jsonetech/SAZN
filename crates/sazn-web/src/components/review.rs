@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use sazn_core::ids::RecipeId;
 use sazn_core::num::CentiStars;
-use sazn_proto::{Review, ReviewSummary};
+use sazn_proto::{Review, ReviewDraft, ReviewSummary};
 
 use crate::components::icon::{Icon, IconName};
 use crate::components::states::EmptyState;
@@ -12,8 +12,10 @@ use crate::i18n::{t_args, t_plural, tr, use_locale};
 
 /// Rating input and review text.
 ///
-/// The form works without JavaScript (`POST /api/reviews`); Leptos enhances
-/// it when hydrated. Only a household with a verified cook may review.
+/// The form posts to `POST /api/reviews` without JavaScript (the route
+/// requires the session bearer, which a plain form cannot send yet) and
+/// Leptos enhances it when hydrated. Only a household with a verified cook
+/// may review.
 #[component]
 pub fn ReviewPane(
     /// Recipe being reviewed.
@@ -49,6 +51,8 @@ pub fn ReviewPane(
                     value=value.to_string()
                     aria-label=aria
                     checked=selected_value == value
+                    // The group is required: one radio carries it for all.
+                    required=stars == 1
                 />
                 <span aria-hidden="true">{glyphs}</span>
             </label>
@@ -74,6 +78,7 @@ pub fn ReviewPane(
                     class="review-pane__text"
                     name="text"
                     rows="4"
+                    maxlength=ReviewDraft::MAX_TEXT_BYTES.to_string()
                     aria-describedby="review-text-hint"
                 ></textarea>
             </label>

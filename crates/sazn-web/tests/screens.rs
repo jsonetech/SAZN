@@ -521,6 +521,9 @@ fn review_form_works_without_javascript_and_requires_a_cook() {
     assert!(form.contains("action=\"/api/reviews\""), "{form}");
     assert!(form.contains("type=\"radio\""), "{form}");
     assert!(form.contains("aria-label=\"1 de 5 estrellas\""), "{form}");
+    // The group is required and the text is bounded by the server cap.
+    assert!(form.contains("required"), "{form}");
+    assert!(form.contains("maxlength=\"2000\""), "{form}");
 
     let blocked = render(Locale::Es, || {
         view! {

@@ -37,6 +37,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T16 - R15: TTS (server synthesis endpoint + Speak button in Cook Mode); Stripe + Plus is the next slice.
 - [x] T17 - R16: Stripe + Plus (billing webhook, checkout/portal, entitlement from subscription), slice of R14-R20.
 - [x] T18 - R17: client wiring for the R14-R20 group (auth token plumbing, server-TTS from web, live voice session state machine, plans screen), slice of R14-R20.
+- [x] T19 - R18: minor seams slice - wasm HTTP transports (fetch) for TTS/voice/billing clients; `POST /api/reviews`; small a11y leftovers.
 
 ## Route per task
 | Task | Route | Trigger evidence |
@@ -74,6 +75,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-20: T16 (R15) done via delegated writer: TTS - `sazn-server::tts` (TtsProvider trait with fake + config-gated HTTP provider, POST /api/tts/speech behind auth with voice-minutes/credit policy, caps and locale/MIME allowlists, attributable logging without text or audio) + `sazn-proto::tts` DTOs + `sazn-web` SpeakStepButton (64 px, aria-pressed, polite status behind the assertive timer bar, device SpeechSynthesis in hydrate); 30 new tests (479 workspace-wide); `ci: OK` after scoping `cargo fmt` to SAZN packages (ADR-0015: the external nexus-acp checkout has CRLF files); server-TTS call from web not wired, Stripe + Plus pending.
 - 2026-12-20: T17 (R16) done via delegated writer: Stripe + Plus - `sazn-server::billing` (StripeClient trait with fake + reqwest HTTP impl, HMAC-SHA256 webhook signature verification with constant-time compare and timestamp window, idempotent event processing, subscription state -> Plus entitlement, checkout/portal endpoints, migration `0002_billing.sql`) + `sazn-proto::billing` DTOs; hmac added to workspace deps; 51 new tests (530 workspace-wide); `ci: OK`; disposable Postgres 16 ran the DB suite 8/8; live Stripe never called, price IDs/grace period/redirect URLs are open product decisions.
 - 2026-12-20: T18 (R17) done via delegated writer: client wiring - `sazn-web::auth` (`AuthTokenStore` trait + memory/browser store, redacted token), `AuthGate`, `BillingClient` fake with `PlusActions` and a price-free `PlansScreen`, `LiveVoiceSession` state machine + `LiveTokenClient` fake, Speak button calling the server TTS client when signed in with device-synthesis fallback; 30 new tests (560 workspace-wide); `ci: OK`; Live API socket protocol undocumented (only state machine + token client), wasm HTTP transports and OIDC `/login` remain deployment seams.
+- 2026-12-20: T19 (R18) done via delegated writer: `sazn-web::transport` wasm fetch transports for the speech, live-token and billing clients (bearer redacted, host-tested request builders and outcome mapping) + `POST /api/reviews` in `sazn-server` (OIDC bearer, no-JS form or JSON, one review per account+recipe, migration `0003_reviews.sql`, included in the GDPR export and cascade deletion) + a11y leftovers; 21 new tests (581 workspace-wide); `ci: OK`; disposable local Postgres 16 ran the DB suite 9/9; browser E2E and the Verified-Cook account link remain pending.
 
 ## Next step
-T19 - R18: remaining slice of R14-R20 (read BLUEPRINT §7.1/§8 for the exact scope; product decisions are for the user).
+T20 - R19: remaining minor seams (blocked-by-network items, browser E2E tooling, product decisions for the user).

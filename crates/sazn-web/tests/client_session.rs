@@ -18,6 +18,7 @@ use sazn_web::screens::PlansScreen;
 use sazn_web::ssr::render_page;
 use sazn_web::state::ScreenState;
 use sazn_web::theme::Theme;
+use sazn_web::transport::HttpTransports;
 
 const ALL_LOCALES: [Locale; 3] = [Locale::Es, Locale::Ca, Locale::En];
 
@@ -184,6 +185,43 @@ fn speak_control_with_a_session_never_renders_the_token() {
     assert!(!html.contains(TOKEN), "{html}");
     // No upsell inside Cook Mode (RS-24).
     assert!(!html.contains("Ver planes"), "{html}");
+}
+
+#[test]
+fn the_http_transport_plugs_into_the_billing_actions() {
+    // Signed in, the browser transport enables the buttons on the server
+    // render too (the fetch itself only runs in the browser), and the
+    // credential is never rendered.
+    let client: Arc<dyn BillingClient> = Arc::new(HttpTransports::with_base_url(
+        "http://127.0.0.1:3000",
+        signed_in(),
+    ));
+    let out = render_with(
+        Locale::Es,
+        || provide_context(signed_in()),
+        move || {
+            view! { <PlusActions client=client/> }
+        },
+    );
+    assert!(out.contains("data-auth=\"signed-in\""), "{out}");
+    assert!(out.contains("Suscribirme, mensual"), "{out}");
+    assert!(!out.contains("disabled"), "{out}");
+    assert!(!out.contains(TOKEN), "{out}");
+
+    // Signed out, the gate hides the actions whatever transport exists.
+    let client: Arc<dyn BillingClient> = Arc::new(HttpTransports::with_base_url(
+        "http://127.0.0.1:3000",
+        signed_out(),
+    ));
+    let out = render_with(
+        Locale::Es,
+        || provide_context(signed_out()),
+        move || {
+            view! { <PlusActions client=client/> }
+        },
+    );
+    assert!(out.contains("data-auth=\"signed-out\""), "{out}");
+    assert!(!out.contains("Suscribirme"), "{out}");
 }
 
 #[test]

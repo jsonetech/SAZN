@@ -18,6 +18,7 @@ pub mod import;
 pub mod layers;
 pub mod policy;
 pub mod realtime;
+pub mod reviews;
 pub mod router;
 pub mod ssrf;
 pub mod state;

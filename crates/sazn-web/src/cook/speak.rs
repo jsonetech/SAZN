@@ -9,10 +9,9 @@
 //! [`FakeSpeechClient`], and no path logs the session token, the spoken text
 //! or the audio.
 //!
-//! The HTTP transport of [`SpeechClient`] (`POST /api/tts/speech`) is not
-//! implemented in this crate: the workspace has no wasm HTTP client, so the
-//! trait is the seam a hydrate transport plugs into, and the fake is the only
-//! implementation shipped here.
+//! [`crate::transport::HttpTransports`] implements the HTTP transport of
+//! [`SpeechClient`] (`POST /api/tts/speech`) in the browser; the fake stands in
+//! for it in tests.
 //!
 //! The control never auto-speaks and never touches the timer bar: it is a
 //! user-initiated toggle whose status is a polite live region, while the timer

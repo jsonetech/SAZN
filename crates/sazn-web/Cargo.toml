@@ -23,15 +23,22 @@ sazn-proto = { path = "../sazn-proto", version = "0.1" }
 console_error_panic_hook = { workspace = true, optional = true }
 leptos = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
-# Cook Mode web APIs (wake lock, wall clock) only exist in the browser.
+# Cook Mode web APIs (wake lock, wall clock) and the authenticated HTTP
+# transports only exist in the browser.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }
+web-sys = { workspace = true, features = [
+    "Headers",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "Window",
+] }
 
 [lints]
 workspace = true

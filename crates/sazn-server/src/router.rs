@@ -59,6 +59,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/import/text", post(handlers::import_text))
         .route("/api/voice/live-token", post(handlers::voice_live_token))
         .route("/api/tts/speech", post(handlers::tts_speech))
+        .route("/api/reviews", post(crate::reviews::create_review))
         .route("/api/stripe/webhook", post(handlers::stripe_webhook))
         .route("/api/billing/checkout", post(handlers::billing_checkout))
         .route("/api/billing/portal", post(handlers::billing_portal))
@@ -812,6 +813,41 @@ mod tests {
         assert!(body_string(response)
             .await?
             .contains("DATABASE_UNAVAILABLE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reviews_requires_auth_and_reaches_the_database() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let form = || {
+            Request::builder()
+                .method("POST")
+                .uri("/api/reviews")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("recipe_id=42&rating=300&text=Bien"))
+        };
+        // No token: a problem document, never an anonymous review.
+        let response = send(&mut app, form()?).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            header(&response, header::CONTENT_TYPE),
+            "application/problem+json"
+        );
+        // With a token: authenticated, so the database is the only blocker.
+        let response = send(&mut app, bearer(form()?)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // A body format the endpoint cannot read is rejected first.
+        let plain = Request::builder()
+            .method("POST")
+            .uri("/api/reviews")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(Body::from("recipe_id=42"))?;
+        let response = send(&mut app, bearer(plain)).await;
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
         Ok(())
     }
 

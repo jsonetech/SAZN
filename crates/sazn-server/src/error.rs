@@ -65,6 +65,12 @@ pub enum AppError {
         /// Configured limit.
         limit_bytes: usize,
     },
+    /// The request body is in a format the endpoint cannot read.
+    #[error("unsupported media type: {detail}")]
+    UnsupportedMediaType {
+        /// Safe explanation naming the accepted formats.
+        detail: String,
+    },
     /// The client exceeded its request rate.
     #[error("rate limited, retry after {retry_after_secs}s")]
     RateLimited {
@@ -119,6 +125,7 @@ impl AppError {
             Self::Forbidden { .. } => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::UnsupportedMediaType { .. } => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::Import(error) => match error {
                 ImportError::NoStructuredData => StatusCode::UNPROCESSABLE_ENTITY,
@@ -188,6 +195,7 @@ impl AppError {
             Self::Forbidden { code, .. } => code,
             Self::NotFound => "NOT_FOUND",
             Self::PayloadTooLarge { .. } => "PAYLOAD_TOO_LARGE",
+            Self::UnsupportedMediaType { .. } => "UNSUPPORTED_MEDIA_TYPE",
             Self::RateLimited { .. } => "RATE_LIMITED",
             Self::AuthUnavailable | Self::Auth(AuthError::NotConfigured) => "AUTH_UNAVAILABLE",
             Self::Unauthorized { .. } | Self::Auth(_) => "UNAUTHORIZED",
@@ -230,6 +238,7 @@ impl AppError {
             Self::BadRequest { detail }
             | Self::Unauthorized { detail }
             | Self::Forbidden { detail, .. }
+            | Self::UnsupportedMediaType { detail }
             | Self::ServiceUnavailable { detail } => Some(detail.clone()),
             Self::SsrfBlocked(error) => Some(error.to_string()),
             Self::Import(error) => Some(error.to_string()),
@@ -529,6 +538,18 @@ mod tests {
 
         let (status, _) = body_of(AppError::Billing(BillingError::InvalidResponse)).await?;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unsupported_media_type_is_415() -> Result<(), Box<dyn Error>> {
+        let (status, body) = body_of(AppError::UnsupportedMediaType {
+            detail: "use application/json".to_owned(),
+        })
+        .await?;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(body.contains("UNSUPPORTED_MEDIA_TYPE"));
+        assert!(body.contains("application/json"));
         Ok(())
     }
 

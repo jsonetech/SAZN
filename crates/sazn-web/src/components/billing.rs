@@ -5,10 +5,9 @@
 //! payment credential. Every action is behind [`AuthGate`], and Cook Mode
 //! never renders this module (RS-24).
 //!
-//! The HTTP transport of [`BillingClient`] is not implemented in this crate
-//! (no wasm HTTP client in the workspace): the trait is the seam a hydrate
-//! transport plugs into, and [`FakeBillingClient`] is the only implementation
-//! shipped here.
+//! [`crate::transport::HttpTransports`] implements the HTTP transport of
+//! [`BillingClient`] in the browser; [`FakeBillingClient`] stands in for it in
+//! tests.
 
 use std::collections::VecDeque;
 use std::fmt;

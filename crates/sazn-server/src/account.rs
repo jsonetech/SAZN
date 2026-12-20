@@ -8,8 +8,8 @@
 //! Deletion policy (PRIVACY.md is silent about legal retention, so the safest
 //! reading is implemented):
 //!
-//! - Account profile, recipes (with their verified cooks) and the caller's
-//!   shopping items are hard-deleted.
+//! - Account profile, recipes (with their verified cooks), the caller's
+//!   shopping items and their reviews are hard-deleted.
 //! - The AI credit ledger is an accounting record. It is kept, but its rows
 //!   are re-attributed to a fresh random tombstone identity, so the amounts
 //!   survive for legal retention while the link to the person does not.
@@ -50,6 +50,8 @@ pub struct DataExport {
     pub verified_cooks: Vec<VerifiedCookRecord>,
     /// Shopping items the account added, including soft-deleted ones.
     pub shopping_items: Vec<ShoppingItemRecord>,
+    /// Reviews the account published.
+    pub reviews: Vec<ReviewRecord>,
     /// Stripe billing records linked to the account.
     pub billing: BillingRecord,
     /// Integer usage summary derived from the credit ledger.
@@ -164,6 +166,23 @@ pub struct ShoppingItemRecord {
     pub rev: i32,
 }
 
+/// One review published by the account.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewRecord {
+    /// Review UUID.
+    pub id: String,
+    /// Recipe reference the review is about.
+    pub recipe_ref: String,
+    /// Rating in centi-stars.
+    pub rating_centi: i16,
+    /// Review text.
+    pub text: String,
+    /// Publication instant.
+    pub created_at_epoch_s: i64,
+    /// Last edit instant.
+    pub updated_at_epoch_s: i64,
+}
+
 /// Stripe billing records linked to the account.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BillingRecord {
@@ -254,6 +273,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
     let recipes = load_recipes(pool, uid).await?;
     let verified_cooks = load_verified_cooks(pool, uid).await?;
     let shopping_items = load_shopping_items(pool, uid).await?;
+    let reviews = load_reviews(pool, uid).await?;
     let billing = load_billing(pool, uid).await?;
     let usage = load_usage(pool, uid).await?;
     Ok(DataExport {
@@ -263,6 +283,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
         recipes,
         verified_cooks,
         shopping_items,
+        reviews,
         billing,
         usage,
         notes: EXPORT_NOTES.to_vec(),
@@ -385,6 +406,31 @@ async fn load_shopping_items(
         });
     }
     Ok(items)
+}
+
+/// Every review `uid` published, oldest first.
+async fn load_reviews(pool: &PgPool, uid: &str) -> Result<Vec<ReviewRecord>, AppError> {
+    let rows = sqlx::query(
+        "SELECT id::text AS id, recipe_ref, rating_centi, body, \
+         EXTRACT(EPOCH FROM created_at)::bigint AS created_at_epoch_s, \
+         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_epoch_s \
+         FROM recipe_reviews WHERE uid = $1 ORDER BY created_at, id",
+    )
+    .bind(uid)
+    .fetch_all(pool)
+    .await?;
+    let mut reviews = Vec::with_capacity(rows.len());
+    for row in rows {
+        reviews.push(ReviewRecord {
+            id: row.try_get("id")?,
+            recipe_ref: row.try_get("recipe_ref")?,
+            rating_centi: row.try_get("rating_centi")?,
+            text: row.try_get("body")?,
+            created_at_epoch_s: row.try_get("created_at_epoch_s")?,
+            updated_at_epoch_s: row.try_get("updated_at_epoch_s")?,
+        });
+    }
+    Ok(reviews)
 }
 
 /// Stripe customer link and subscriptions of `uid`, oldest subscription first.
@@ -542,6 +588,7 @@ mod tests {
             recipes: Vec::new(),
             verified_cooks: Vec::new(),
             shopping_items: Vec::new(),
+            reviews: Vec::new(),
             billing: super::BillingRecord {
                 stripe_customer_id: Some("cus_test".to_owned()),
                 subscriptions: Vec::new(),

@@ -17,9 +17,9 @@
 //! anywhere in this repository, and the live service is not reachable from the
 //! test environment. No socket transport is implemented rather than inventing
 //! one; a future transport plugs in behind [`LiveTokenClient`] and the state
-//! machine without changing either. The HTTP transport of [`LiveTokenClient`]
-//! is also not implemented here (no wasm HTTP client in the workspace): the
-//! fake stands in for it in tests, and the browser wiring provides it later.
+//! machine without changing either. [`crate::transport::HttpTransports`]
+//! implements the HTTP transport of [`LiveTokenClient`] in the browser;
+//! [`FakeLiveTokenClient`] stands in for it in tests.
 //!
 //! The token is a secret: it is consumed by [`LiveVoiceSession::token_received`]
 //! and never stored in observable state, never logged and never rendered.

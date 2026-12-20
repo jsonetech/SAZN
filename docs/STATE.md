@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R17 (completa, pendiente de commit) | Última verificación: 2026-12-20
+- Fase actual: R18 (completa, pendiente de commit) | Última verificación: 2026-12-20
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -20,11 +20,12 @@
   - R15: TTS - `sazn-server::tts` (`POST /api/tts/speech` con policy y créditos, proveedor fake/HTTP, caps y allowlists), DTOs en `sazn-proto::tts` y botón de lectura en Cook Mode (`speak.*` es/ca/en); 479 tests del workspace
   - R16: Stripe + Plus - `sazn-server::billing` (webhook firmado e idempotente, checkout/portal OIDC, suscripciones → entitlement Plus, migración `0002_billing.sql`), DTOs en `sazn-proto::billing`; 530 tests del workspace (8/8 tests DB contra Postgres real)
   - R17: cableado de cliente - `sazn-web::auth` (store detrás de trait, token redactado), `AuthGate`, `PlusActions` y `PlansScreen` sin precios, máquina de estados `LiveVoiceSession` + cliente de token, botón Speak contra server TTS con fallback al sintetizador del dispositivo; 560 tests del workspace
+  - R18: slices menores - transportes HTTP wasm en `sazn-web::transport` (fetch vía web-sys para TTS/voz/billing, bearer redactado) y `POST /api/reviews` en `sazn-server` (OIDC, form o JSON, upsert por cuenta+receta, export GDPR y cascade); 581 tests del workspace (9/9 DB contra Postgres local)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R17; siguiente: R18 (resto del grupo R14-R20)
+  - Commit de R18; siguiente: R19 (slices menores restantes: rexie/transportes bloqueados por red, E2E de navegador, decisiones de producto)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
@@ -37,8 +38,9 @@
   - R10: Playwright/axe no instalados (cobertura equivalente vía SSR markup + ARIA), wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta` pendientes
   - R11: IndexedDB (`rexie`) sin conectar (store detrás de `CookSessionStore`), E2E real de navegador (Playwright/axe, modo avión) no ejecutable acá; wake lock/timers/resume cubiertos solo por tests de lógica/SSR
   - R12: IndexedDB (`rexie`) aún sin conectar para `VerdictStore` (detrás del trait), E2E de navegador del camino offline pendiente, pubkey de producción es configuración de deploy (no vive en el repo)
-  - R13: axe-core, Lighthouse y wasm-opt no instalados (LCP/INP/CLS y gate de tamaño post-wasm-opt sin verificar; pasada manual VoiceOver/NVDA pendiente); el formulario de review sin JS apunta a `/api/reviews`, sin ruta en el servidor
+  - R13: axe-core, Lighthouse y wasm-opt no instalados (LCP/INP/CLS y gate de tamaño post-wasm-opt sin verificar; pasada manual VoiceOver/NVDA pendiente)
   - R14: sesión socket de Live API en el cliente (WebSocket + streaming de audio) no implementada (protocolo no documentado en el repo, servicio no disponible); glue de SpeechRecognition solo hydrate, requiere prueba manual/E2E; provider real detrás de config
-  - R15: llamada server-TTS desde el cliente web sin cablear (falta plumbing de auth en `sazn-web`); glue de SpeechSynthesis solo hydrate; provider real detrás de `SAZN_TTS_*`; `cargo fmt --all` acotado a los paquetes SAZN (ADR-0015)
+  - R15: glue de SpeechSynthesis solo hydrate; provider real detrás de `SAZN_TTS_*`; `cargo fmt --all` acotado a los paquetes SAZN (ADR-0015)
   - R16: Stripe live nunca llamado (solo fake transport); precios/price IDs, período de gracia (hoy solo active/trialing dan Plus), nombres de rutas y URLs de redirect son decisiones de producto abiertas; impuestos/facturas/dunning son trabajo operativo fuera del repo
-  - R17: socket Live API del proveedor no implementado (protocolo no documentado en el repo; solo máquina de estados y cliente de token tras traits); transportes HTTP wasm (TTS/voz/billing) no implementados (traits + fakes); ruta `/login` OIDC y siembra de sesión son configuración de deploy
+  - R17: socket Live API del proveedor no implementado (protocolo no documentado en el repo; solo máquina de estados y cliente de token tras traits); ruta `/login` OIDC y siembra de sesión son configuración de deploy
+  - R18: E2E de navegador del fetch real y del formulario de review sin JS no ejecutables acá; gate de Verified Cook solo en UI (verified_cooks sin vínculo a cuenta, documentado); rexie/IndexedDB sigue bloqueado por falta del crate

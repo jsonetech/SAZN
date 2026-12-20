@@ -132,6 +132,15 @@ pub struct ReviewDraft {
     pub text: String,
 }
 
+impl ReviewDraft {
+    /// Longest accepted review text, in bytes.
+    ///
+    /// The server enforces it (and stores it as the database check); the web
+    /// form uses it as a `maxlength` hint, which counts characters and so is
+    /// only an approximation for non-ASCII text.
+    pub const MAX_TEXT_BYTES: usize = 2000;
+}
+
 /// Safety for the household that is viewing the recipe, evaluated with its
 /// own constraints. Never derived from another household's cooks (RS-29).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

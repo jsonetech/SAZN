@@ -263,6 +263,14 @@ async fn export_is_complete_and_scoped_to_the_authenticated_subject() -> Result<
     let other = format!("test-{}", Uuid::new_v4());
     let recipe_id = seed_account(&pool, &owner, "Owner recipe").await?;
     seed_account(&pool, &other, "Other recipe").await?;
+    sqlx::query(
+        "INSERT INTO recipe_reviews (id, uid, recipe_ref, rating_centi, body) \
+         VALUES ($1, $2, '42', 450, 'Muy buena')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&owner)
+    .execute(&pool)
+    .await?;
 
     // The owner's token can only ever export the owner's data.
     let request = Request::builder()
@@ -309,6 +317,15 @@ async fn export_is_complete_and_scoped_to_the_authenticated_subject() -> Result<
     assert_eq!(
         export.pointer("/billing/subscriptions"),
         Some(&serde_json::json!([]))
+    );
+    // Published reviews are personal data too.
+    assert_eq!(
+        export.pointer("/reviews/0/rating_centi"),
+        Some(&serde_json::json!(450))
+    );
+    assert_eq!(
+        export.pointer("/reviews/0/text"),
+        Some(&serde_json::json!("Muy buena"))
     );
     let recipe_ids: Vec<String> = ["/recipes/0/id", "/recipes/1/id"]
         .iter()
@@ -765,6 +782,73 @@ async fn billing_checkout_creates_the_customer_and_the_session() -> Result<(), B
     assert_eq!(sent.price_id, "price_plus_yearly");
     assert_eq!(sent.uid, uid);
     assert_eq!(sent.customer_id, "cus_it_checkout");
+
+    sqlx::query("DELETE FROM users WHERE uid = $1")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reviews_are_published_once_per_account_and_recipe() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let uid = format!("test-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Review Test')")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    let app = router(app_state(&pool, &uid)?);
+    let submit = |body: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/reviews")
+            .header(header::AUTHORIZATION, "Bearer test-token")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_owned()))
+    };
+    let response = app
+        .clone()
+        .oneshot(submit("recipe_id=42&rating=300&text=Bien")?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await?;
+    let payload: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(payload.pointer("/rating"), Some(&serde_json::json!(300)));
+    assert_eq!(
+        payload.pointer("/author_alias"),
+        Some(&serde_json::json!("Review Test"))
+    );
+    assert_eq!(payload.pointer("/text"), Some(&serde_json::json!("Bien")));
+
+    // A second submission updates the first: one row, new rating.
+    let response = app
+        .clone()
+        .oneshot(submit("recipe_id=42&rating=500&text=Mejor")?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let row: (i64, i32) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(MAX(rating_centi), 0)::int \
+         FROM recipe_reviews WHERE uid = $1",
+    )
+    .bind(&uid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row, (1, 500));
+
+    // The same fields as JSON are accepted too.
+    let json = Request::builder()
+        .method("POST")
+        .uri("/api/reviews")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"recipe_id":"7","rating":100,"text":"Regular"}"#,
+        ))?;
+    let response = app.oneshot(json).await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
 
     sqlx::query("DELETE FROM users WHERE uid = $1")
         .bind(&uid)
