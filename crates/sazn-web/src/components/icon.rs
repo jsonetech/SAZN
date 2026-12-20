@@ -37,6 +37,8 @@ pub enum IconName {
     Mic,
     /// Crossed-out microphone: voice paused.
     MicOff,
+    /// Speaker: read the step aloud.
+    Volume,
 }
 
 impl IconName {
@@ -58,6 +60,7 @@ impl IconName {
             Self::Flame => "flame",
             Self::Mic => "mic",
             Self::MicOff => "mic-off",
+            Self::Volume => "volume",
         }
     }
 }
@@ -173,6 +176,12 @@ fn glyph(name: IconName) -> impl IntoView {
             <path d="M19 10v2a7 7 0 0 1-.11 1.23"/>
             <path d="M5 10v2a7 7 0 0 0 12 5"/>
             <line x1="12" y1="19" x2="12" y2="22"/>
+        }
+        .into_any(),
+        IconName::Volume => view! {
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
         }
         .into_any(),
     }

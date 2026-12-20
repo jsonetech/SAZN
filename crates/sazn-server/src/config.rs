@@ -131,6 +131,25 @@ impl fmt::Debug for VoiceProviderSettings {
     }
 }
 
+/// Text-to-speech provider settings. Present only when both the base URL and
+/// the API key are configured; the key is redacted in `Debug` output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TtsProviderSettings {
+    /// Base URL of the speech gateway (`SAZN_TTS_BASE_URL`).
+    pub base_url: String,
+    /// API key (`SAZN_TTS_API_KEY`). Never logged.
+    pub api_key: Redacted,
+}
+
+impl fmt::Debug for TtsProviderSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TtsProviderSettings")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key)
+            .finish_non_exhaustive()
+    }
+}
+
 /// OIDC settings. Present only when both issuer and audience are configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcSettings {
@@ -168,6 +187,11 @@ pub struct AppConfig {
     pub voice_provider: Option<VoiceProviderSettings>,
     /// Voice provider call timeout (`SAZN_VOICE_TIMEOUT_MS`, 10000).
     pub voice_timeout_ms: u64,
+    /// TTS provider settings. `None` disables server speech synthesis
+    /// (browser synthesis in Cook Mode keeps working).
+    pub tts_provider: Option<TtsProviderSettings>,
+    /// TTS provider call timeout (`SAZN_TTS_TIMEOUT_MS`, 10000).
+    pub tts_timeout_ms: u64,
     /// The `NexusZT` sidecar base URL.
     pub nexus_base_url: String,
     /// The `NexusZT` sidecar timeout.
@@ -207,6 +231,8 @@ impl Default for AppConfig {
             ai_provider: None,
             voice_provider: None,
             voice_timeout_ms: 10_000,
+            tts_provider: None,
+            tts_timeout_ms: 10_000,
             nexus_base_url: "http://127.0.0.1:3002".to_owned(),
             nexus_timeout_ms: 5_000,
             request_body_limit_bytes: 10 * 1024 * 1024,
@@ -257,6 +283,8 @@ impl AppConfig {
             .map(|(base_url, api_key)| AiProviderSettings { base_url, api_key });
         let voice_provider = optional_credential(env, "SAZN_VOICE_BASE_URL", "SAZN_VOICE_API_KEY")?
             .map(|(base_url, api_key)| VoiceProviderSettings { base_url, api_key });
+        let tts_provider = optional_credential(env, "SAZN_TTS_BASE_URL", "SAZN_TTS_API_KEY")?
+            .map(|(base_url, api_key)| TtsProviderSettings { base_url, api_key });
         Ok(Self {
             bind_addr,
             database_url,
@@ -265,6 +293,8 @@ impl AppConfig {
             ai_provider,
             voice_provider,
             voice_timeout_ms: parse_var(env, "SAZN_VOICE_TIMEOUT_MS", defaults.voice_timeout_ms)?,
+            tts_provider,
+            tts_timeout_ms: parse_var(env, "SAZN_TTS_TIMEOUT_MS", defaults.tts_timeout_ms)?,
             ai_timeout_ms: AiTimeouts {
                 fast_ms: parse_var(
                     env,
@@ -518,6 +548,38 @@ mod tests {
         for (key, expected) in [
             ("SAZN_VOICE_API_KEY", "SAZN_VOICE_BASE_URL"),
             ("SAZN_VOICE_BASE_URL", "SAZN_VOICE_API_KEY"),
+        ] {
+            let env = FakeEnv::new(&[(key, "value")]);
+            assert!(
+                matches!(AppConfig::from_env(&env), Err(ConfigError::MissingVariable { key }) if key == expected),
+                "{key}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tts_provider_is_optional_redacted_and_all_or_nothing() -> Result<(), ConfigError> {
+        let config = AppConfig::from_env(&FakeEnv::default())?;
+        assert!(config.tts_provider.is_none());
+        assert_eq!(config.tts_timeout_ms, 10_000);
+        let env = FakeEnv::new(&[
+            ("SAZN_TTS_BASE_URL", "https://speech.example.com"),
+            ("SAZN_TTS_API_KEY", "tk-super-secret"),
+            ("SAZN_TTS_TIMEOUT_MS", "2500"),
+        ]);
+        let config = AppConfig::from_env(&env)?;
+        assert!(
+            matches!(&config.tts_provider, Some(settings) if settings.base_url == "https://speech.example.com")
+        );
+        assert_eq!(config.tts_timeout_ms, 2_500);
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("tk-super-secret"));
+        assert!(rendered.contains("Redacted"));
+        // Half a provider is a configuration error that names the missing key.
+        for (key, expected) in [
+            ("SAZN_TTS_API_KEY", "SAZN_TTS_BASE_URL"),
+            ("SAZN_TTS_BASE_URL", "SAZN_TTS_API_KEY"),
         ] {
             let env = FakeEnv::new(&[(key, "value")]);
             assert!(

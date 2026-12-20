@@ -73,3 +73,8 @@ ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflic
 - **Decisión:** agregar `BSL-1.0` a `[licenses].allow` en `deny.toml`; es una licencia permisiva compatible.
 - **Consecuencias:** allowlist actualizada; cualquier licencia nueva sigue pasando por este registro.
 
+## ADR-0015 - `cargo fmt` acotado a los paquetes del workspace
+- **Contexto:** `cargo fmt --all` también recorre la dependencia local por ruta `nexus-acp` (checkout de NexusZT con archivos CRLF), así que el gate de formato falla por un repo externo que no controlamos.
+- **Decisión:** `scripts/ci.ps1` formatea solo los paquetes de SAZN con `-p` explícitos; el checkout externo no se modifica.
+- **Consecuencias:** el gate sigue siendo estricto para nuestro código; al agregar un paquete al workspace hay que sumarlo a la lista del script.
+

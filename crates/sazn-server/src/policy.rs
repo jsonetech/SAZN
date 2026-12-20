@@ -308,6 +308,32 @@ mod tests {
     }
 
     #[test]
+    fn voice_allowance_gates_every_spoken_capability() {
+        let engine = PolicyEngine::new();
+        // Free has no voice minutes: speech synthesis is denied with it.
+        let decision = engine.check_ai_capability(
+            Plan::Free,
+            Capability::Voice,
+            Usage::default(),
+            1_000_000,
+            MicroUsd::new(500),
+        );
+        assert!(matches!(
+            decision,
+            PolicyDecision::Denied(reason) if reason.code == "ENTITLEMENT_REQUIRED"
+        ));
+        // Plus has minutes and enough credits: allowed.
+        let decision = engine.check_ai_capability(
+            Plan::Plus,
+            Capability::Voice,
+            Usage::default(),
+            1_000,
+            MicroUsd::new(500),
+        );
+        assert_eq!(decision, PolicyDecision::Allowed);
+    }
+
+    #[test]
     fn plans_are_ordered_from_least_to_most() {
         assert!(Plan::Free < Plan::Plus);
         assert!(Plan::Plus < Plan::Family);

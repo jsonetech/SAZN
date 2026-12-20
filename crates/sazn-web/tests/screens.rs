@@ -19,8 +19,8 @@ use sazn_proto::{
 };
 
 use sazn_web::app::PageData;
-use sazn_web::components::VoiceCommandBar;
-use sazn_web::cook::{CookSafety, CookSession, OfflineSafety, VoiceBarState};
+use sazn_web::components::{SpeakStepButton, VoiceCommandBar};
+use sazn_web::cook::{CookSafety, CookSession, OfflineSafety, SpeakState, VoiceBarState};
 use sazn_web::i18n::Locale;
 use sazn_web::screens::{CookModeScreen, LibraryScreen, RecipeDetailScreen, ReviewScreen};
 use sazn_web::ssr::render_page;
@@ -872,6 +872,80 @@ fn voice_bar_offers_quick_actions_only_when_muted() {
             assert!(html.contains("Acciones rápidas"), "{html}");
         } else {
             assert!(!html.contains("voice-quick-actions"), "{html}");
+        }
+    }
+}
+
+#[test]
+fn cook_speak_control_is_offline_first_and_accessible_in_three_locales() {
+    for (locale, read_label) in [
+        (Locale::Es, "Leer el paso"),
+        (Locale::Ca, "Llegeix el pas"),
+        (Locale::En, "Read step aloud"),
+    ] {
+        let html = render(locale, || {
+            view! {
+                <CookModeScreen
+                    state=ScreenState::Content
+                    session=cook_session()
+                    steps=cook_steps()
+                    ingredients=cook_ingredients()
+                    safety=cook_safety()
+                    now_epoch_s=1_700_000_000
+                />
+            }
+        });
+        assert!(
+            html.contains("data-testid=\"cook-speak\""),
+            "{locale:?}: {html}"
+        );
+        assert!(
+            html.contains("data-speak-state=\"idle\""),
+            "{locale:?}: {html}"
+        );
+        assert!(html.contains(read_label), "{locale:?}: {html}");
+        // The status region exists before its text changes, and it is polite:
+        // the assertive timer bar stays the only assertive region, so reading
+        // a step can never interrupt a timer announcement (RS-26).
+        assert!(html.contains("role=\"status\""), "{locale:?}: {html}");
+        assert_eq!(
+            html.matches("aria-live=\"assertive\"").count(),
+            1,
+            "{locale:?}: {html}"
+        );
+        // No auto-speak and no paywall: the control is a plain local toggle.
+        assert!(!html.contains("Ver planes"), "{locale:?}: {html}");
+    }
+}
+
+#[test]
+fn speak_control_renders_each_state_with_its_status() {
+    for (state, expected) in [
+        (SpeakState::Idle, ""),
+        (SpeakState::Speaking, "Leyendo el paso en voz alta."),
+        (
+            SpeakState::Unsupported,
+            "Este navegador no puede leer en voz alta. El paso sigue en pantalla.",
+        ),
+    ] {
+        let html = render(Locale::Es, || {
+            view! {
+                <SpeakStepButton
+                    text=Memo::new(|_| "Sofríe la cebolla".to_owned())
+                    initial_state=state
+                />
+            }
+        });
+        assert!(
+            html.contains(&format!("data-speak-state=\"{}\"", state.code())),
+            "{html}"
+        );
+        assert!(html.contains("aria-live=\"polite\""), "{html}");
+        assert!(html.contains("aria-atomic=\"true\""), "{html}");
+        if expected.is_empty() {
+            assert!(!html.contains("Leyendo"), "{html}");
+        } else {
+            assert!(html.contains(expected), "{html}");
         }
     }
 }

@@ -11,7 +11,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use sazn_core::num::MicroUsd;
-use sazn_proto::{LiveVoiceToken, VoiceSessionRequest};
+use sazn_proto::{LiveVoiceToken, TtsRequest, TtsSpeech, VoiceSessionRequest};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use tokio::sync::broadcast;
@@ -26,6 +26,7 @@ use crate::import::{self, ImportError, ImportedRecipe};
 use crate::policy::{Capability, Plan, PlanLimits, PolicyDecision, Usage};
 use crate::ssrf::MAX_BODY_BYTES;
 use crate::state::AppState;
+use crate::tts::provider::{TtsError, TtsLocale, MAX_SPEECH_BYTES};
 use crate::voice::provider::{VoiceError, VoiceLocale};
 
 /// Placeholder cost estimate for one recipe import, in micro-USD.
@@ -35,6 +36,10 @@ const IMPORT_ESTIMATE_MICRO_USD: u64 = 2_000;
 /// Placeholder cost estimate for one voice session, in micro-USD.
 /// Real pricing lives in server configuration (BLUEPRINT §8.3).
 const VOICE_ESTIMATE_MICRO_USD: u64 = 1_000;
+
+/// Placeholder cost estimate for one synthesized step, in micro-USD.
+/// Real pricing lives in server configuration (BLUEPRINT §8.3).
+const TTS_ESTIMATE_MICRO_USD: u64 = 500;
 
 /// Entitlements returned to the client (shape of BLUEPRINT §8.1).
 #[derive(Debug, Clone, Serialize)]
@@ -394,7 +399,7 @@ pub async fn voice_live_token(
     let Some(voice) = state.voice.as_ref() else {
         return Err(VoiceError::NotConfigured.into());
     };
-    check_voice_allowed(&state, &subject).await?;
+    check_spoken_allowed(&state, &subject, VOICE_ESTIMATE_MICRO_USD).await?;
     let token = voice.mint(locale).await?;
     // Every voice session is observable and attributable (SECURITY.md). The
     // token itself is never logged.
@@ -411,8 +416,14 @@ pub async fn voice_live_token(
     }))
 }
 
-/// Enforces the plan's voice allowance and the credit balance.
-async fn check_voice_allowed(state: &AppState, subject: &str) -> Result<(), AppError> {
+/// Enforces the plan's voice allowance and the credit balance for a spoken
+/// capability. Voice and speech synthesis draw from the same voice minutes:
+/// the limits mirror BLUEPRINT §8.1, which has no separate TTS bucket.
+async fn check_spoken_allowed(
+    state: &AppState,
+    subject: &str,
+    estimate_micro_usd: u64,
+) -> Result<(), AppError> {
     let plan = load_plan(&state.db, subject).await?;
     let account = credits::load_account(&state.db, subject)
         .await
@@ -422,7 +433,7 @@ async fn check_voice_allowed(state: &AppState, subject: &str) -> Result<(), AppE
         Capability::Voice,
         Usage::default(),
         account.available().value(),
-        MicroUsd::new(VOICE_ESTIMATE_MICRO_USD),
+        MicroUsd::new(estimate_micro_usd),
     );
     match decision {
         PolicyDecision::Allowed => Ok(()),
@@ -431,6 +442,56 @@ async fn check_voice_allowed(state: &AppState, subject: &str) -> Result<(), AppE
             detail: reason.detail,
         }),
     }
+}
+
+/// Synthesizes speech for one Cook Mode step.
+///
+/// The text is spoken by the configured speech gateway; the provider key
+/// never leaves this process. Neither the text nor the audio is logged.
+///
+/// # Errors
+///
+/// Returns `400` for an empty text or an unsupported locale, `403` when the
+/// plan has no voice allowance or the credit balance cannot cover a
+/// synthesis, `413` for text over the cap, `502` for a malformed provider
+/// answer, `503` when TTS or Postgres is unavailable, and `504` when the
+/// provider times out.
+pub async fn tts_speech(
+    State(state): State<Arc<AppState>>,
+    AuthUser { subject }: AuthUser,
+    payload: Result<Json<TtsRequest>, JsonRejection>,
+) -> Result<Json<TtsSpeech>, AppError> {
+    let Json(request) = payload.map_err(|rejection| json_rejection(&rejection))?;
+    let locale = TtsLocale::parse(&request.locale)?;
+    let text = request.text.trim();
+    if text.is_empty() {
+        return Err(TtsError::EmptyText.into());
+    }
+    if text.len() > MAX_SPEECH_BYTES {
+        return Err(TtsError::InputTooLarge {
+            limit_bytes: MAX_SPEECH_BYTES,
+        }
+        .into());
+    }
+    let Some(tts) = state.tts.as_ref() else {
+        return Err(TtsError::NotConfigured.into());
+    };
+    check_spoken_allowed(&state, &subject, TTS_ESTIMATE_MICRO_USD).await?;
+    let audio = tts.synthesize(text, locale).await?;
+    // Every synthesis is observable and attributable without content: the
+    // spoken text and the audio are never logged (SECURITY.md).
+    tracing::info!(
+        uid = subject,
+        chars = text.chars().count(),
+        mime_type = %audio.mime_type,
+        duration_s = audio.duration_s.value(),
+        "tts speech synthesized"
+    );
+    Ok(Json(TtsSpeech {
+        audio_base64: audio.audio_base64,
+        mime_type: audio.mime_type,
+        duration_s: audio.duration_s,
+    }))
 }
 
 /// SSE feed of shopping-list changes.

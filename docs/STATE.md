@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R14 (completa, pendiente de commit) | Última verificación: 2026-12-20
+- Fase actual: R15 (completa, pendiente de commit) | Última verificación: 2026-12-20
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -17,15 +17,16 @@
   - R12: verificación offline en `sazn-client` (cache tras `VerdictStore`, pubkey embebida, stale o cambio de engine → Unknown) y bundle de terceros con CLI `sazn-verify` en `sazn-receipt`; 400 tests del workspace
   - R13: hardening - export de datos (`GET /api/account/export`) y borrado de cuenta idempotente con ledger pseudonimizado (`DELETE /api/account`), auditoría a11y con correcciones de contraste/ARIA, wasm hydrate 257,560 B gzip (< 300 KB) y auditoría WASM RS-12 sin marcadores del KKG; 413 tests del workspace
   - R14: voz en Cook Mode - `sazn-server::voice` (token efímero de Live API, TTL 120 s, caps y allowlist de locale, policy de minutos/créditos, log atribuible sin token), DTOs en `sazn-proto::voice` y gramática es/ca/en + barra de comandos con mic/mute en `sazn-web`; 449 tests del workspace
+  - R15: TTS - `sazn-server::tts` (`POST /api/tts/speech` con policy y créditos, proveedor fake/HTTP, caps y allowlists), DTOs en `sazn-proto::tts` y botón de lectura en Cook Mode (`speak.*` es/ca/en); 479 tests del workspace
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R14; siguiente: R15 (TTS / Stripe + Plus)
+  - Commit de R15; siguiente: R16 (Stripe + Plus)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0014
+  - ADR-0001 … ADR-0015
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
@@ -36,3 +37,4 @@
   - R12: IndexedDB (`rexie`) aún sin conectar para `VerdictStore` (detrás del trait), E2E de navegador del camino offline pendiente, pubkey de producción es configuración de deploy (no vive en el repo)
   - R13: axe-core, Lighthouse y wasm-opt no instalados (LCP/INP/CLS y gate de tamaño post-wasm-opt sin verificar; pasada manual VoiceOver/NVDA pendiente); el formulario de review sin JS apunta a `/api/reviews`, sin ruta en el servidor
   - R14: sesión socket de Live API en el cliente (WebSocket + streaming de audio) no implementada (protocolo no documentado en el repo, servicio no disponible); glue de SpeechRecognition solo hydrate, requiere prueba manual/E2E; provider real detrás de config
+  - R15: llamada server-TTS desde el cliente web sin cablear (falta plumbing de auth en `sazn-web`); glue de SpeechSynthesis solo hydrate; provider real detrás de `SAZN_TTS_*`; `cargo fmt --all` acotado a los paquetes SAZN (ADR-0015)

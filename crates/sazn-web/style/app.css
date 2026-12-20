@@ -1168,6 +1168,36 @@ main.main--cook {
   gap: var(--sp-2);
 }
 
+/* -- Speak-aloud control (BLUEPRINT §7.1, R15) ---------------------------
+   A 64 px toggle under the step text. Its status is a polite live region:
+   the assertive timer bar keeps priority and is never interrupted. */
+.cook-speak {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.cook-speak__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.cook-speak[data-speak-state="speaking"] .cook-speak__toggle {
+  color: var(--brand-text);
+}
+
+.cook-speak__status {
+  min-height: 1.5em;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.cook-speak[data-speak-state="unsupported"] .cook-speak__status {
+  color: var(--text-muted);
+}
+
 /* -- Motion guard (RS-D08) ------------------------------------------------ */
 
 @media (prefers-reduced-motion: reduce) {

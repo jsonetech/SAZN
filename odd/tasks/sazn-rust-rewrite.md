@@ -33,6 +33,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T13 - R12: offline client verification + third-party bundle.
 - [x] T14 - R13: hardening: export, account deletion, performance, a11y, WASM audit.
 - [x] T15 - R14: voice in Cook Mode (Live API ephemeral token, local grammar), first slice of R14-R20 (user-authorized 2026-12-20).
+- [x] T16 - R15: TTS (server synthesis endpoint + Speak button in Cook Mode); Stripe + Plus is the next slice.
 
 ## Route per task
 | Task | Route | Trigger evidence |
@@ -67,6 +68,7 @@ Every task closes only when its phase gate passes:
 - 2026-12-19: T13 (R12) done via delegated writer: `sazn-client` offline verdict verification (`VerdictStore` behind a trait, embedded pubkey key-id check, signed-receipt verification, engine-version mismatch and 7-day staleness downgrade to Unknown) + third-party bundle CLI `sazn-verify` in `sazn-receipt` with integration tests spawning the binary; Cook Mode pill shows the verified cache only; 22 new tests (400 workspace-wide); `ci: OK`; `rexie` IndexedDB backend and real-browser E2E pending.
 - 2026-12-19: T14 (R13) done via delegated writer: data export and idempotent account deletion with pseudonymized ledger in `sazn-server::account`, a11y audit fixes in `sazn-web` (contrast tokens, aria-disabled stepper, role=group, visually hidden headings), hydrate wasm 257,560 B gzip, and RS-12 WASM audit `scripts/audit-wasm.sh` (no KKG markers in the client artifact); 413 workspace tests; Postgres integration tests ran for real (5/5); `ci: OK`; axe/Lighthouse/wasm-opt and manual screen-reader pass pending.
 - 2026-12-20: T15 (R14) done via delegated writer after the user authorized R14-R20: `sazn-server::voice` (LiveTokenProvider trait with fake + config-gated HTTP provider, POST /api/voice/live-token with OIDC, locale allowlist, voice-minutes/credit policy, 120 s token TTL, 600 s session cap, attributable logging without the token) + `sazn-proto::voice` DTOs + `sazn-web` es/ca/en voice grammar and VoiceCommandBar (mic/mute, aria-live, quick actions); 36 new tests (449 workspace-wide); `ci: OK`; client Live API socket session not implemented (protocol undocumented), browser glue hydrate-only.
+- 2026-12-20: T16 (R15) done via delegated writer: TTS - `sazn-server::tts` (TtsProvider trait with fake + config-gated HTTP provider, POST /api/tts/speech behind auth with voice-minutes/credit policy, caps and locale/MIME allowlists, attributable logging without text or audio) + `sazn-proto::tts` DTOs + `sazn-web` SpeakStepButton (64 px, aria-pressed, polite status behind the assertive timer bar, device SpeechSynthesis in hydrate); 30 new tests (479 workspace-wide); `ci: OK` after scoping `cargo fmt` to SAZN packages (ADR-0015: the external nexus-acp checkout has CRLF files); server-TTS call from web not wired, Stripe + Plus pending.
 
 ## Next step
-T16 - R15: TTS and Stripe + Plus slices of R14-R20 (read BLUEPRINT §7.1 for the exact R15 scope).
+T17 - R16: Stripe + Plus (read BLUEPRINT §7.1/§8 for the exact scope; product/price IDs are open product decisions for the user).

@@ -11,6 +11,7 @@ use crate::layers::rate_limit::RateLimitState;
 use crate::policy::PolicyEngine;
 use crate::realtime::Notifier;
 use crate::ssrf::{HickoryHostResolver, ReqwestTransport, SafeFetcher};
+use crate::tts::TtsService;
 use crate::voice::VoiceService;
 
 /// Concrete SSRF-guarded fetcher used by the router.
@@ -39,6 +40,9 @@ pub struct AppState {
     /// Voice token minting. `None` when no voice provider is configured:
     /// Cook Mode keeps working with local commands only.
     pub voice: Option<Arc<VoiceService>>,
+    /// Server speech synthesis. `None` when no TTS provider is configured:
+    /// Cook Mode keeps reading steps with the browser synthesizer.
+    pub tts: Option<Arc<TtsService>>,
 }
 
 #[cfg(test)]

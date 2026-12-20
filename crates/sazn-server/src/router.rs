@@ -58,6 +58,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/import/url", post(handlers::import_url))
         .route("/api/import/text", post(handlers::import_text))
         .route("/api/voice/live-token", post(handlers::voice_live_token))
+        .route("/api/tts/speech", post(handlers::tts_speech))
         .route(
             "/api/shopping/{list_id}/events",
             get(handlers::shopping_events),
@@ -88,6 +89,7 @@ mod tests {
     use axum::http::{header, Request, StatusCode};
     use axum::response::Response;
     use axum::Router;
+    use sazn_core::num::Seconds;
     use tower::Service;
 
     use super::router;
@@ -102,6 +104,8 @@ mod tests {
         MAX_BODY_BYTES,
     };
     use crate::state::AppState;
+    use crate::tts::provider::{FakeSpeechReply, FakeTtsProvider, SpeechAudio};
+    use crate::tts::TtsService;
     use crate::voice::provider::{EphemeralToken, FakeLiveProvider, FakeTokenReply};
     use crate::voice::{VoiceService, VoiceSettings};
 
@@ -158,6 +162,7 @@ mod tests {
             )),
             ai: None,
             voice: None,
+            tts: None,
             config,
         }))
     }
@@ -484,6 +489,7 @@ mod tests {
             fetcher: Arc::clone(&state.fetcher),
             ai: None,
             voice: None,
+            tts: None,
         });
         let mut app = router(state);
         let body = format!("{{\"url\":\"https://example.com/{}\"}}", "a".repeat(200));
@@ -592,9 +598,156 @@ mod tests {
             fetcher: Arc::clone(&base.fetcher),
             ai: None,
             voice: Some(voice),
+            tts: None,
         });
         let mut app = router(state);
         let request = bearer(post_json("/api/voice/live-token", "{\"locale\":\"ca\"}")?);
+        let response = send(&mut app, request).await;
+        // The plan lookup is the only remaining blocker: the provider is not
+        // reached without entitlement and credits.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("DATABASE_UNAVAILABLE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_speech_requires_auth() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = post_json("/api/tts/speech", "{\"text\":\"Hola\",\"locale\":\"es\"}")?;
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_speech_without_provider_is_503() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/tts/speech",
+            "{\"text\":\"Hola\",\"locale\":\"es\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response).await?.contains("TTS_NOT_CONFIGURED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_speech_rejects_an_unknown_locale() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/tts/speech",
+            "{\"text\":\"Hola\",\"locale\":\"fr\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_string(response)
+            .await?
+            .contains("TTS_LOCALE_UNSUPPORTED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_speech_rejects_an_oversized_locale() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let oversized = "e".repeat(crate::tts::provider::MAX_LOCALE_LEN.saturating_add(1));
+        let body = format!("{{\"text\":\"Hola\",\"locale\":\"{oversized}\"}}");
+        let request = bearer(post_json("/api/tts/speech", &body)?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(body_string(response).await?.contains("TTS_INPUT_TOO_LARGE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_speech_rejects_empty_text() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/tts/speech",
+            "{\"text\":\"   \",\"locale\":\"es\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_string(response).await?.contains("TTS_EMPTY_TEXT"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_speech_rejects_oversized_text() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let text = "a".repeat(crate::tts::provider::MAX_SPEECH_BYTES.saturating_add(1));
+        let body = format!("{{\"text\":\"{text}\",\"locale\":\"es\"}}");
+        let request = bearer(post_json("/api/tts/speech", &body)?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(body_string(response).await?.contains("TTS_INPUT_TOO_LARGE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_speech_rejects_a_malformed_body() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json("/api/tts/speech", "{ not json")?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_speech_with_a_provider_reaches_the_policy_database() -> Result<(), Box<dyn Error>>
+    {
+        let base = test_state(Some(verifier(false)), 50, permissive_rate_limit())?;
+        let audio = SpeechAudio::new("QUJD".to_owned(), "audio/mpeg".to_owned(), Seconds::new(2))?;
+        let tts = Arc::new(TtsService::new(Arc::new(FakeTtsProvider::new(vec![
+            FakeSpeechReply::Audio(audio),
+        ]))));
+        let state = Arc::new(AppState {
+            db: base.db.clone(),
+            config: base.config.clone(),
+            policy: Arc::clone(&base.policy),
+            auth: Some(verifier(false)),
+            realtime: Notifier::new(16),
+            rate_limit: RateLimitState::new(permissive_rate_limit()),
+            fetcher: Arc::clone(&base.fetcher),
+            ai: None,
+            voice: None,
+            tts: Some(tts),
+        });
+        let mut app = router(state);
+        let request = bearer(post_json(
+            "/api/tts/speech",
+            "{\"text\":\"Sofríe la cebolla\",\"locale\":\"ca\"}",
+        )?);
         let response = send(&mut app, request).await;
         // The plan lookup is the only remaining blocker: the provider is not
         // reached without entitlement and credits.

@@ -524,6 +524,14 @@ const ES: &[Entry] = &[
     ("voice.feedback.boundary", "No hay más pasos en esa dirección"),
     ("voice.feedback.repeat", "Repitiendo el paso"),
     ("voice.feedback.stopped", "Voz en pausa"),
+    ("speak.aria", "Lectura en voz alta"),
+    ("speak.read", "Leer el paso"),
+    ("speak.stop", "Detener la lectura"),
+    ("speak.speaking", "Leyendo el paso en voz alta."),
+    (
+        "speak.unsupported",
+        "Este navegador no puede leer en voz alta. El paso sigue en pantalla.",
+    ),
 ];
 
 const CA: &[Entry] = &[
@@ -812,6 +820,14 @@ const CA: &[Entry] = &[
     ("voice.feedback.boundary", "No hi ha més passos en aquesta direcció"),
     ("voice.feedback.repeat", "Repetint el pas"),
     ("voice.feedback.stopped", "Veu en pausa"),
+    ("speak.aria", "Lectura en veu alta"),
+    ("speak.read", "Llegeix el pas"),
+    ("speak.stop", "Atura la lectura"),
+    ("speak.speaking", "Llegint el pas en veu alta."),
+    (
+        "speak.unsupported",
+        "Aquest navegador no pot llegir en veu alta. El pas segueix a la pantalla.",
+    ),
 ];
 
 const EN: &[Entry] = &[
@@ -1091,6 +1107,14 @@ const EN: &[Entry] = &[
     ("voice.feedback.boundary", "No more steps in that direction"),
     ("voice.feedback.repeat", "Repeating the step"),
     ("voice.feedback.stopped", "Voice paused"),
+    ("speak.aria", "Read aloud"),
+    ("speak.read", "Read step aloud"),
+    ("speak.stop", "Stop reading"),
+    ("speak.speaking", "Reading the step aloud."),
+    (
+        "speak.unsupported",
+        "This browser cannot read aloud. The step stays on screen.",
+    ),
 ];
 
 #[cfg(test)]

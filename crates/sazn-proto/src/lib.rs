@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod recipe;
 pub mod safety;
+pub mod tts;
 pub mod voice;
 
 pub use recipe::{
@@ -22,4 +23,5 @@ pub use safety::{
     MemberVerdict, RtsLabel, SafetyEvaluation, SafetyReason, SafetyReasonCode, SafetyStatus,
     VerdictFreshness,
 };
+pub use tts::{TtsRequest, TtsSpeech};
 pub use voice::{LiveVoiceToken, VoiceSessionRequest};

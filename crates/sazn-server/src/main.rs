@@ -17,6 +17,7 @@ use sazn_server::ssrf::{
     HickoryHostResolver, ReqwestTransport, SafeFetcher, SsrfPolicy, FETCH_TIMEOUT, MAX_BODY_BYTES,
 };
 use sazn_server::state::AppState;
+use sazn_server::tts::TtsService;
 use sazn_server::voice::VoiceService;
 use sazn_server::{db, telemetry};
 
@@ -70,6 +71,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if voice.is_none() {
         tracing::info!("voice is not configured: Cook Mode keeps local commands only");
     }
+    let tts = TtsService::from_config(&config)?.map(Arc::new);
+    if tts.is_none() {
+        tracing::info!("TTS is not configured: Cook Mode keeps browser synthesis only");
+    }
     let bind_addr = config.bind_addr;
     let state = Arc::new(AppState {
         db: pool,
@@ -81,6 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         fetcher,
         ai,
         voice,
+        tts,
     });
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;

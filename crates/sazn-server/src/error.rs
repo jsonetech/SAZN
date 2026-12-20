@@ -12,6 +12,7 @@ use crate::ai::capability::AiError;
 use crate::auth::AuthError;
 use crate::import::ImportError;
 use crate::ssrf::SsrfError;
+use crate::tts::provider::TtsError;
 use crate::voice::provider::VoiceError;
 
 /// The problem document returned for every error response.
@@ -84,6 +85,9 @@ pub enum AppError {
     /// The voice token path failed.
     #[error("voice call failed: {0}")]
     Voice(#[from] VoiceError),
+    /// The speech synthesis path failed.
+    #[error("speech synthesis failed: {0}")]
+    Tts(#[from] TtsError),
     /// Token verification failed.
     #[error("authentication failed: {0}")]
     Auth(#[from] AuthError),
@@ -137,6 +141,16 @@ impl AppError {
                 | VoiceError::Rejected
                 | VoiceError::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
             },
+            Self::Tts(error) => match error {
+                TtsError::EmptyText | TtsError::LocaleNotSupported => StatusCode::BAD_REQUEST,
+                TtsError::InputTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+                TtsError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                TtsError::InvalidResponse => StatusCode::BAD_GATEWAY,
+                TtsError::RateLimited
+                | TtsError::Unavailable
+                | TtsError::Rejected
+                | TtsError::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
+            },
             Self::AuthUnavailable | Self::ServiceUnavailable { .. } | Self::Database(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -163,6 +177,7 @@ impl AppError {
             Self::Import(error) => error.code(),
             Self::Ai(error) => error.code(),
             Self::Voice(error) => error.code(),
+            Self::Tts(error) => error.code(),
             Self::Database(_) => "DATABASE_UNAVAILABLE",
             Self::ServiceUnavailable { .. } => "SERVICE_UNAVAILABLE",
             Self::Internal => "INTERNAL",
@@ -201,6 +216,7 @@ impl AppError {
             Self::Import(error) => Some(error.to_string()),
             Self::Ai(error) => Some(error.to_string()),
             Self::Voice(error) => Some(error.to_string()),
+            Self::Tts(error) => Some(error.to_string()),
             Self::PayloadTooLarge { limit_bytes } => {
                 Some(format!("request body exceeds {limit_bytes} bytes"))
             }
@@ -429,6 +445,35 @@ mod tests {
             limit_bytes: 8,
         }))
         .await?;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tts_errors_map_to_typed_statuses() -> Result<(), Box<dyn Error>> {
+        use crate::tts::provider::TtsError;
+
+        let (status, body) = body_of(AppError::Tts(TtsError::Timeout)).await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(body.contains("TTS_TIMEOUT"));
+
+        let (status, body) = body_of(AppError::Tts(TtsError::LocaleNotSupported)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("TTS_LOCALE_UNSUPPORTED"));
+
+        let (status, body) = body_of(AppError::Tts(TtsError::EmptyText)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("TTS_EMPTY_TEXT"));
+
+        let (status, body) = body_of(AppError::Tts(TtsError::InvalidResponse)).await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body.contains("TTS_INVALID_RESPONSE"));
+
+        let (status, _) = body_of(AppError::Tts(TtsError::NotConfigured)).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let (status, _) =
+            body_of(AppError::Tts(TtsError::InputTooLarge { limit_bytes: 8 })).await?;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         Ok(())
     }

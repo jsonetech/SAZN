@@ -150,6 +150,7 @@ fn app_state(pool: &PgPool, subject: &str) -> Result<Arc<AppState>, Box<dyn Erro
         )),
         ai: None,
         voice: None,
+        tts: None,
     }))
 }
 
@@ -409,6 +410,7 @@ async fn import_text_returns_a_parsed_recipe_through_the_handler() -> Result<(),
         )),
         ai: None,
         voice: None,
+        tts: None,
     });
     let html = "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\
                 \"name\":\"Tortilla\",\"recipeIngredient\":[\"4 huevos\"],\

@@ -12,6 +12,7 @@ use sazn_proto::{Ingredient, SafetyStatus, Step};
 use crate::components::content::scaled_amount;
 use crate::components::icon::{Icon, IconName};
 use crate::components::safety::reason_texts;
+use crate::components::speak::SpeakStepButton;
 use crate::cook::safety::CookSafety;
 use crate::cook::session::{CookSession, TEXT_SIZE_MAX_PX, TEXT_SIZE_MIN_PX, TEXT_SIZE_STEP_PX};
 use crate::cook::timer::{CookTimer, TimerState};
@@ -77,13 +78,13 @@ pub fn CookStepView(
 ) -> impl IntoView {
     let locale = use_locale();
     let total = steps.len();
-    let text = move || {
+    let text = Memo::new(move |_| {
         let index = usize::try_from(session.get().step).unwrap_or(usize::MAX);
         steps
             .get(index)
             .map(|step| step.text.clone())
             .unwrap_or_default()
-    };
+    });
     let counter = move || {
         let number = session.get().step.saturating_add(1);
         t_args(
@@ -98,7 +99,8 @@ pub fn CookStepView(
     view! {
         <section class="cook-step" aria-live="polite" aria-labelledby="cook-step-text">
             <p class="cook-step__counter data-small">{counter}</p>
-            <h2 id="cook-step-text" class="cook-step__text" tabindex="-1">{text}</h2>
+            <h2 id="cook-step-text" class="cook-step__text" tabindex="-1">{move || text.get()}</h2>
+            <SpeakStepButton text=text/>
         </section>
     }
 }
