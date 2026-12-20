@@ -3536,6 +3536,7 @@ dependencies = [
  "reqwest",
  "sazn-core",
  "sazn-kkg",
+ "sazn-proto",
  "sazn-safety",
  "scraper",
  "serde",

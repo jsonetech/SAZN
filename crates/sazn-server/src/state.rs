@@ -11,6 +11,7 @@ use crate::layers::rate_limit::RateLimitState;
 use crate::policy::PolicyEngine;
 use crate::realtime::Notifier;
 use crate::ssrf::{HickoryHostResolver, ReqwestTransport, SafeFetcher};
+use crate::voice::VoiceService;
 
 /// Concrete SSRF-guarded fetcher used by the router.
 pub type AppFetcher = SafeFetcher<HickoryHostResolver, ReqwestTransport>;
@@ -35,6 +36,9 @@ pub struct AppState {
     /// AI capabilities. `None` when no provider is configured: AI is optional
     /// and the import endpoints then stay deterministic.
     pub ai: Option<Arc<AiService>>,
+    /// Voice token minting. `None` when no voice provider is configured:
+    /// Cook Mode keeps working with local commands only.
+    pub voice: Option<Arc<VoiceService>>,
 }
 
 #[cfg(test)]

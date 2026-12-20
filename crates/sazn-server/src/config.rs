@@ -112,6 +112,25 @@ impl fmt::Debug for AiProviderSettings {
     }
 }
 
+/// Voice provider settings. Present only when both the base URL and the API
+/// key are configured; the key is redacted in `Debug` output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VoiceProviderSettings {
+    /// Base URL of the voice gateway (`SAZN_VOICE_BASE_URL`).
+    pub base_url: String,
+    /// API key (`SAZN_VOICE_API_KEY`). Never logged.
+    pub api_key: Redacted,
+}
+
+impl fmt::Debug for VoiceProviderSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VoiceProviderSettings")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key)
+            .finish_non_exhaustive()
+    }
+}
+
 /// OIDC settings. Present only when both issuer and audience are configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcSettings {
@@ -144,6 +163,11 @@ pub struct AppConfig {
     pub ai_retries: u8,
     /// AI provider settings. `None` disables every AI capability.
     pub ai_provider: Option<AiProviderSettings>,
+    /// Voice provider settings. `None` disables the Live API token endpoint
+    /// (local Cook Mode commands keep working).
+    pub voice_provider: Option<VoiceProviderSettings>,
+    /// Voice provider call timeout (`SAZN_VOICE_TIMEOUT_MS`, 10000).
+    pub voice_timeout_ms: u64,
     /// The `NexusZT` sidecar base URL.
     pub nexus_base_url: String,
     /// The `NexusZT` sidecar timeout.
@@ -181,6 +205,8 @@ impl Default for AppConfig {
             },
             ai_retries: 1,
             ai_provider: None,
+            voice_provider: None,
+            voice_timeout_ms: 10_000,
             nexus_base_url: "http://127.0.0.1:3002".to_owned(),
             nexus_timeout_ms: 5_000,
             request_body_limit_bytes: 10 * 1024 * 1024,
@@ -227,29 +253,18 @@ impl AppConfig {
                 })
             }
         };
-        let ai_provider = match (env.var("SAZN_AI_BASE_URL"), env.var("SAZN_AI_API_KEY")) {
-            (Some(base_url), Some(api_key)) => Some(AiProviderSettings {
-                base_url,
-                api_key: Redacted::new(api_key),
-            }),
-            (None, None) => None,
-            (base_url, _) => {
-                return Err(ConfigError::MissingVariable {
-                    key: if base_url.is_none() {
-                        "SAZN_AI_BASE_URL"
-                    } else {
-                        "SAZN_AI_API_KEY"
-                    }
-                    .to_owned(),
-                })
-            }
-        };
+        let ai_provider = optional_credential(env, "SAZN_AI_BASE_URL", "SAZN_AI_API_KEY")?
+            .map(|(base_url, api_key)| AiProviderSettings { base_url, api_key });
+        let voice_provider = optional_credential(env, "SAZN_VOICE_BASE_URL", "SAZN_VOICE_API_KEY")?
+            .map(|(base_url, api_key)| VoiceProviderSettings { base_url, api_key });
         Ok(Self {
             bind_addr,
             database_url,
             nexus_base_url,
             oidc,
             ai_provider,
+            voice_provider,
+            voice_timeout_ms: parse_var(env, "SAZN_VOICE_TIMEOUT_MS", defaults.voice_timeout_ms)?,
             ai_timeout_ms: AiTimeouts {
                 fast_ms: parse_var(
                     env,
@@ -301,6 +316,28 @@ impl AppConfig {
             knowledge_version: defaults.knowledge_version,
             prompt_registry_version: defaults.prompt_registry_version,
         })
+    }
+}
+
+/// Reads a base URL plus an API key from `env`: both set is a provider, both
+/// absent disables it, and half of one is a configuration error naming the
+/// missing variable.
+fn optional_credential(
+    env: &dyn Env,
+    base_key: &str,
+    api_key: &str,
+) -> Result<Option<(String, Redacted)>, ConfigError> {
+    match (env.var(base_key), env.var(api_key)) {
+        (Some(base_url), Some(key)) => Ok(Some((base_url, Redacted::new(key)))),
+        (None, None) => Ok(None),
+        (base_url, _) => Err(ConfigError::MissingVariable {
+            key: if base_url.is_none() {
+                base_key
+            } else {
+                api_key
+            }
+            .to_owned(),
+        }),
     }
 }
 
@@ -457,6 +494,38 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    #[test]
+    fn voice_provider_is_optional_redacted_and_all_or_nothing() -> Result<(), ConfigError> {
+        let config = AppConfig::from_env(&FakeEnv::default())?;
+        assert!(config.voice_provider.is_none());
+        assert_eq!(config.voice_timeout_ms, 10_000);
+        let env = FakeEnv::new(&[
+            ("SAZN_VOICE_BASE_URL", "https://voice.example.com"),
+            ("SAZN_VOICE_API_KEY", "vk-super-secret"),
+            ("SAZN_VOICE_TIMEOUT_MS", "1500"),
+        ]);
+        let config = AppConfig::from_env(&env)?;
+        assert!(
+            matches!(&config.voice_provider, Some(settings) if settings.base_url == "https://voice.example.com")
+        );
+        assert_eq!(config.voice_timeout_ms, 1_500);
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("vk-super-secret"));
+        assert!(rendered.contains("Redacted"));
+        // Half a provider is a configuration error that names the missing key.
+        for (key, expected) in [
+            ("SAZN_VOICE_API_KEY", "SAZN_VOICE_BASE_URL"),
+            ("SAZN_VOICE_BASE_URL", "SAZN_VOICE_API_KEY"),
+        ] {
+            let env = FakeEnv::new(&[(key, "value")]);
+            assert!(
+                matches!(AppConfig::from_env(&env), Err(ConfigError::MissingVariable { key }) if key == expected),
+                "{key}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

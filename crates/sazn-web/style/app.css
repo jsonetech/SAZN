@@ -1120,6 +1120,54 @@ main.main--cook {
   color: var(--text-muted);
 }
 
+/* Floating voice bar (DESIGN A.5.2): a glass pill docked above the timer bar.
+   It never covers the step text and never blocks the cook. */
+.voice-bar {
+  position: sticky;
+  inset-block-end: var(--sp-4);
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--radius-sheet);
+}
+
+.voice-bar__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.voice-bar__state {
+  color: var(--text-secondary);
+}
+
+.voice-bar[data-voice-state="listening"] .voice-bar__state {
+  color: var(--success);
+}
+
+.voice-bar[data-voice-state="muted"] .voice-bar__state {
+  color: var(--text-muted);
+}
+
+.voice-bar__transcript,
+.voice-bar__feedback {
+  min-height: 1.5em;
+  overflow-wrap: anywhere;
+}
+
+.voice-bar__feedback {
+  color: var(--brand-text);
+}
+
+.voice-bar__quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
 /* -- Motion guard (RS-D08) ------------------------------------------------ */
 
 @media (prefers-reduced-motion: reduce) {

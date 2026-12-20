@@ -17,6 +17,7 @@ use sazn_server::ssrf::{
     HickoryHostResolver, ReqwestTransport, SafeFetcher, SsrfPolicy, FETCH_TIMEOUT, MAX_BODY_BYTES,
 };
 use sazn_server::state::AppState;
+use sazn_server::voice::VoiceService;
 use sazn_server::{db, telemetry};
 
 #[tokio::main]
@@ -65,6 +66,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if ai.is_none() {
         tracing::info!("AI is not configured: import stays deterministic");
     }
+    let voice = VoiceService::from_config(&config)?.map(Arc::new);
+    if voice.is_none() {
+        tracing::info!("voice is not configured: Cook Mode keeps local commands only");
+    }
     let bind_addr = config.bind_addr;
     let state = Arc::new(AppState {
         db: pool,
@@ -75,6 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         rate_limit,
         fetcher,
         ai,
+        voice,
     });
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;

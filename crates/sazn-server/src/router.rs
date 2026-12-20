@@ -57,6 +57,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/safety/evaluate", post(handlers::safety_evaluate))
         .route("/api/import/url", post(handlers::import_url))
         .route("/api/import/text", post(handlers::import_text))
+        .route("/api/voice/live-token", post(handlers::voice_live_token))
         .route(
             "/api/shopping/{list_id}/events",
             get(handlers::shopping_events),
@@ -101,6 +102,8 @@ mod tests {
         MAX_BODY_BYTES,
     };
     use crate::state::AppState;
+    use crate::voice::provider::{EphemeralToken, FakeLiveProvider, FakeTokenReply};
+    use crate::voice::{VoiceService, VoiceSettings};
 
     const UNREACHABLE: &str = "postgres://sazn:secret@127.0.0.1:1/sazn";
     const LIST_ID: &str = "8f14e45f-ceea-467f-8d1a-1b2c3d4e5f60";
@@ -154,6 +157,7 @@ mod tests {
                 ReqwestTransport::new(FETCH_TIMEOUT, MAX_BODY_BYTES),
             )),
             ai: None,
+            voice: None,
             config,
         }))
     }
@@ -479,11 +483,125 @@ mod tests {
             rate_limit: RateLimitState::new(permissive_rate_limit()),
             fetcher: Arc::clone(&state.fetcher),
             ai: None,
+            voice: None,
         });
         let mut app = router(state);
         let body = format!("{{\"url\":\"https://example.com/{}\"}}", "a".repeat(200));
         let response = send(&mut app, bearer(post_json("/api/import/url", &body)?)).await;
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn voice_live_token_requires_auth() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = post_json("/api/voice/live-token", "{\"locale\":\"es\"}")?;
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn voice_live_token_without_provider_is_503() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json("/api/voice/live-token", "{\"locale\":\"es\"}")?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("VOICE_NOT_CONFIGURED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn voice_live_token_rejects_an_unknown_locale() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json("/api/voice/live-token", "{\"locale\":\"fr\"}")?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_string(response)
+            .await?
+            .contains("VOICE_LOCALE_UNSUPPORTED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn voice_live_token_rejects_an_oversized_locale() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let oversized = "e".repeat(crate::voice::provider::MAX_LOCALE_LEN.saturating_add(1));
+        let body = format!("{{\"locale\":\"{oversized}\"}}");
+        let request = bearer(post_json("/api/voice/live-token", &body)?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(body_string(response)
+            .await?
+            .contains("VOICE_INPUT_TOO_LARGE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn voice_live_token_rejects_a_malformed_body() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json("/api/voice/live-token", "{ not json")?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn voice_live_token_with_a_provider_reaches_the_policy_database(
+    ) -> Result<(), Box<dyn Error>> {
+        let base = test_state(Some(verifier(false)), 50, permissive_rate_limit())?;
+        let voice = Arc::new(VoiceService::new(
+            Arc::new(FakeLiveProvider::new(vec![FakeTokenReply::Token(
+                EphemeralToken {
+                    token: "eph-test".to_owned(),
+                    expires_at_epoch_s: 1_700_000_120,
+                    model: "sazn-live-1".to_owned(),
+                },
+            )])),
+            VoiceSettings::default(),
+        ));
+        let state = Arc::new(AppState {
+            db: base.db.clone(),
+            config: base.config.clone(),
+            policy: Arc::clone(&base.policy),
+            auth: Some(verifier(false)),
+            realtime: Notifier::new(16),
+            rate_limit: RateLimitState::new(permissive_rate_limit()),
+            fetcher: Arc::clone(&base.fetcher),
+            ai: None,
+            voice: Some(voice),
+        });
+        let mut app = router(state);
+        let request = bearer(post_json("/api/voice/live-token", "{\"locale\":\"ca\"}")?);
+        let response = send(&mut app, request).await;
+        // The plan lookup is the only remaining blocker: the provider is not
+        // reached without entitlement and credits.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("DATABASE_UNAVAILABLE"));
         Ok(())
     }
 }

@@ -19,7 +19,8 @@ use sazn_proto::{
 };
 
 use sazn_web::app::PageData;
-use sazn_web::cook::{CookSafety, CookSession, OfflineSafety};
+use sazn_web::components::VoiceCommandBar;
+use sazn_web::cook::{CookSafety, CookSession, OfflineSafety, VoiceBarState};
 use sazn_web::i18n::Locale;
 use sazn_web::screens::{CookModeScreen, LibraryScreen, RecipeDetailScreen, ReviewScreen};
 use sazn_web::ssr::render_page;
@@ -798,6 +799,81 @@ fn cook_wake_lock_fallback_is_explained_not_fatal() {
     });
     assert!(html.contains("data-wake-lock=\"pending\""), "{html}");
     assert!(html.contains("Sofríe la cebolla"), "{html}");
+}
+
+#[test]
+fn cook_voice_bar_is_hands_free_and_accessible_in_three_locales() {
+    for (locale, state_label, mic_label) in [
+        (Locale::Es, "Micrófono apagado", "Activar el micrófono"),
+        (Locale::Ca, "Micròfon apagat", "Activar el micròfon"),
+        (Locale::En, "Microphone off", "Turn the microphone on"),
+    ] {
+        let html = render(locale, || {
+            view! {
+                <CookModeScreen
+                    state=ScreenState::Content
+                    session=cook_session()
+                    steps=cook_steps()
+                    ingredients=cook_ingredients()
+                    safety=cook_safety()
+                    now_epoch_s=1_700_000_000
+                />
+            }
+        });
+        assert!(
+            html.contains("data-testid=\"voice-bar\""),
+            "{locale:?}: {html}"
+        );
+        assert!(
+            html.contains("data-voice-state=\"idle\""),
+            "{locale:?}: {html}"
+        );
+        assert!(html.contains(state_label), "{locale:?}: {html}");
+        // The mic is a pressed-state toggle with an accessible name.
+        assert!(
+            html.contains("aria-pressed=\"false\""),
+            "{locale:?}: {html}"
+        );
+        assert!(html.contains(mic_label), "{locale:?}: {html}");
+        // The bar is a labelled group with a polite announcement, and it
+        // never becomes a blocking dialog (RS-24).
+        assert!(html.contains("role=\"group\""), "{locale:?}: {html}");
+        assert!(html.contains("aria-live=\"polite\""), "{locale:?}: {html}");
+        assert!(!html.contains("role=\"dialog\""), "{locale:?}: {html}");
+    }
+}
+
+#[test]
+fn voice_bar_offers_quick_actions_only_when_muted() {
+    for state in [VoiceBarState::Idle, VoiceBarState::Muted] {
+        let html = render(Locale::Es, || {
+            view! {
+                <VoiceCommandBar
+                    session=RwSignal::new(cook_session())
+                    total_steps=3
+                    now=RwSignal::new(1_700_000_000)
+                    persist=Callback::new(|()| {})
+                    initial_state=state
+                />
+            }
+        });
+        assert!(
+            html.contains(&format!("data-voice-state=\"{}\"", state.code())),
+            "{html}"
+        );
+        if state == VoiceBarState::Muted {
+            assert!(
+                html.contains("data-testid=\"voice-quick-actions\""),
+                "{html}"
+            );
+            assert!(html.contains("Siguiente paso"), "{html}");
+            assert!(html.contains("Paso anterior"), "{html}");
+            assert!(html.contains("Temporizador"), "{html}");
+            assert!(html.contains("Acciones rápidas"), "{html}");
+        } else {
+            assert!(!html.contains("voice-quick-actions"), "{html}");
+        }
+    }
 }
 
 #[test]

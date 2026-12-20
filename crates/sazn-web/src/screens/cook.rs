@@ -12,7 +12,8 @@ use sazn_proto::{Ingredient, Step};
 
 use crate::components::{
     CookModeControls, CookModeExitButton, CookStepView, EmptyState, ErrorState,
-    IngredientChecklist, SafetyPersistPill, Skeleton, SkeletonKind, TimerBar, WakeLockNote,
+    IngredientChecklist, SafetyPersistPill, Skeleton, SkeletonKind, TimerBar, VoiceCommandBar,
+    WakeLockNote,
 };
 use crate::cook::safety::{CookSafety, OfflineSafety};
 use crate::cook::session::CookSession;
@@ -97,6 +98,12 @@ pub fn CookModeScreen(
             <CookModeControls
                 session=session_signal
                 total_steps=total_steps
+                persist=persist
+            />
+            <VoiceCommandBar
+                session=session_signal
+                total_steps=total_steps
+                now=now
                 persist=persist
             />
             <IngredientChecklist

@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod recipe;
 pub mod safety;
+pub mod voice;
 
 pub use recipe::{
     Difficulty, HouseholdSafety, Ingredient, RecipeDetail, RecipeId, RecipeMetadata, RecipeSummary,
@@ -21,3 +22,4 @@ pub use safety::{
     MemberVerdict, RtsLabel, SafetyEvaluation, SafetyReason, SafetyReasonCode, SafetyStatus,
     VerdictFreshness,
 };
+pub use voice::{LiveVoiceToken, VoiceSessionRequest};

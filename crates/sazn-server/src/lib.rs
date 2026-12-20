@@ -21,3 +21,4 @@ pub mod router;
 pub mod ssrf;
 pub mod state;
 pub mod telemetry;
+pub mod voice;

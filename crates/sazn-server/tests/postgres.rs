@@ -149,6 +149,7 @@ fn app_state(pool: &PgPool, subject: &str) -> Result<Arc<AppState>, Box<dyn Erro
             ReqwestTransport::new(FETCH_TIMEOUT, MAX_BODY_BYTES),
         )),
         ai: None,
+        voice: None,
     }))
 }
 
@@ -407,6 +408,7 @@ async fn import_text_returns_a_parsed_recipe_through_the_handler() -> Result<(),
             ReqwestTransport::new(FETCH_TIMEOUT, MAX_BODY_BYTES),
         )),
         ai: None,
+        voice: None,
     });
     let html = "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\
                 \"name\":\"Tortilla\",\"recipeIngredient\":[\"4 huevos\"],\

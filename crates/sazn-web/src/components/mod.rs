@@ -6,6 +6,7 @@ pub mod icon;
 pub mod review;
 pub mod safety;
 pub mod states;
+pub mod voice;
 
 pub use content::{
     metadata_line, scaled_amount, IngredientRow, RecipeCard, RecipeMetadataLine, SafetySnapshot,
@@ -20,3 +21,4 @@ pub use icon::{Icon, IconName};
 pub use review::{ReviewList, ReviewPane};
 pub use safety::{ConfidenceField, RtsBadge, SafetyBadge, SafetySeal};
 pub use states::{EmptyState, ErrorState, OfflineState, RestrictedState, Skeleton, SkeletonKind};
+pub use voice::VoiceCommandBar;

@@ -9,6 +9,7 @@ pub mod safety;
 pub mod session;
 pub mod store;
 pub mod timer;
+pub mod voice;
 pub mod wake_lock;
 
 pub use safety::{CookSafety, OfflineSafety};
@@ -17,4 +18,8 @@ pub use session::{
 };
 pub use store::{CookSessionStore, MemoryCookStore};
 pub use timer::{CookTimer, TimerState};
+pub use voice::{
+    apply_command, parse_command, start_recognition, stop_recognition, VoiceBarState, VoiceCommand,
+    VoiceEnd, VoiceFeedback,
+};
 pub use wake_lock::WakeLockStatus;

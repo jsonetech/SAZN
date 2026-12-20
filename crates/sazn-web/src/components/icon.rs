@@ -33,6 +33,10 @@ pub enum IconName {
     Refresh,
     /// Flame: cooking.
     Flame,
+    /// Microphone: voice commands on.
+    Mic,
+    /// Crossed-out microphone: voice paused.
+    MicOff,
 }
 
 impl IconName {
@@ -52,6 +56,8 @@ impl IconName {
             Self::Lock => "lock",
             Self::Refresh => "refresh",
             Self::Flame => "flame",
+            Self::Mic => "mic",
+            Self::MicOff => "mic-off",
         }
     }
 }
@@ -152,6 +158,21 @@ fn glyph(name: IconName) -> impl IntoView {
         .into_any(),
         IconName::Flame => view! {
             <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5"/>
+        }
+        .into_any(),
+        IconName::Mic => view! {
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+        }
+        .into_any(),
+        IconName::MicOff => view! {
+            <line x1="2" y1="2" x2="22" y2="22"/>
+            <path d="M9 9v3a3 3 0 0 0 5.12 2.12"/>
+            <path d="M15 9.34V5a3 3 0 0 0-5.94-.6"/>
+            <path d="M19 10v2a7 7 0 0 1-.11 1.23"/>
+            <path d="M5 10v2a7 7 0 0 0 12 5"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
         }
         .into_any(),
     }

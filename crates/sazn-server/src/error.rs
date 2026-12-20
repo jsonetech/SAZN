@@ -12,6 +12,7 @@ use crate::ai::capability::AiError;
 use crate::auth::AuthError;
 use crate::import::ImportError;
 use crate::ssrf::SsrfError;
+use crate::voice::provider::VoiceError;
 
 /// The problem document returned for every error response.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -80,6 +81,9 @@ pub enum AppError {
     /// An AI capability failed.
     #[error("AI call failed: {0}")]
     Ai(#[from] AiError),
+    /// The voice token path failed.
+    #[error("voice call failed: {0}")]
+    Voice(#[from] VoiceError),
     /// Token verification failed.
     #[error("authentication failed: {0}")]
     Auth(#[from] AuthError),
@@ -123,6 +127,16 @@ impl AppError {
                     StatusCode::SERVICE_UNAVAILABLE
                 }
             },
+            Self::Voice(error) => match error {
+                VoiceError::InputTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+                VoiceError::LocaleNotSupported => StatusCode::BAD_REQUEST,
+                VoiceError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                VoiceError::InvalidResponse => StatusCode::BAD_GATEWAY,
+                VoiceError::RateLimited
+                | VoiceError::Unavailable
+                | VoiceError::Rejected
+                | VoiceError::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
+            },
             Self::AuthUnavailable | Self::ServiceUnavailable { .. } | Self::Database(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -148,6 +162,7 @@ impl AppError {
             Self::SsrfBlocked(_) => "SSRF_BLOCKED",
             Self::Import(error) => error.code(),
             Self::Ai(error) => error.code(),
+            Self::Voice(error) => error.code(),
             Self::Database(_) => "DATABASE_UNAVAILABLE",
             Self::ServiceUnavailable { .. } => "SERVICE_UNAVAILABLE",
             Self::Internal => "INTERNAL",
@@ -185,6 +200,7 @@ impl AppError {
             Self::SsrfBlocked(error) => Some(error.to_string()),
             Self::Import(error) => Some(error.to_string()),
             Self::Ai(error) => Some(error.to_string()),
+            Self::Voice(error) => Some(error.to_string()),
             Self::PayloadTooLarge { limit_bytes } => {
                 Some(format!("request body exceeds {limit_bytes} bytes"))
             }
@@ -386,6 +402,33 @@ mod tests {
 
         let oversized = AiError::InputTooLarge { limit_bytes: 4 };
         let (status, _) = body_of(AppError::Ai(oversized)).await?;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn voice_errors_map_to_typed_statuses() -> Result<(), Box<dyn Error>> {
+        use crate::voice::provider::VoiceError;
+
+        let (status, body) = body_of(AppError::Voice(VoiceError::Timeout)).await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(body.contains("VOICE_TIMEOUT"));
+
+        let (status, body) = body_of(AppError::Voice(VoiceError::LocaleNotSupported)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("VOICE_LOCALE_UNSUPPORTED"));
+
+        let (status, body) = body_of(AppError::Voice(VoiceError::InvalidResponse)).await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body.contains("VOICE_INVALID_RESPONSE"));
+
+        let (status, _) = body_of(AppError::Voice(VoiceError::NotConfigured)).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let (status, _) = body_of(AppError::Voice(VoiceError::InputTooLarge {
+            limit_bytes: 8,
+        }))
+        .await?;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         Ok(())
     }
