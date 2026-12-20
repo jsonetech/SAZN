@@ -1198,6 +1198,61 @@ main.main--cook {
   color: var(--text-muted);
 }
 
+/* -- Auth gate and plans (R17) ------------------------------------------- */
+
+.auth-gate {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.auth-gate[data-auth="signed-in"] {
+  display: block;
+}
+
+.plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sp-5);
+  margin: var(--sp-6) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-card {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-3);
+}
+
+.plan-card--featured {
+  outline: 2px solid var(--brand);
+}
+
+.plan-card__name {
+  font-size: var(--fs-title3);
+}
+
+.plan-card__badge {
+  color: var(--brand-text);
+  font-weight: 600;
+}
+
+.plus-actions {
+  display: grid;
+  gap: var(--sp-4);
+  margin-top: var(--sp-6);
+}
+
+.plus-actions__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.plus-actions__status {
+  min-height: 1.5em;
+}
+
 /* -- Motion guard (RS-D08) ------------------------------------------------ */
 
 @media (prefers-reduced-motion: reduce) {

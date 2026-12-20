@@ -1,5 +1,7 @@
 //! Design-system components (DESIGN.md §5).
 
+pub mod auth;
+pub mod billing;
 pub mod content;
 pub mod cook;
 pub mod icon;
@@ -9,6 +11,10 @@ pub mod speak;
 pub mod states;
 pub mod voice;
 
+pub use auth::AuthGate;
+pub use billing::{
+    BillingClient, BillingError, BillingInterval, BillingOutcome, FakeBillingClient, PlusActions,
+};
 pub use content::{
     metadata_line, scaled_amount, IngredientRow, RecipeCard, RecipeMetadataLine, SafetySnapshot,
     ServingsStepper, StepRow,

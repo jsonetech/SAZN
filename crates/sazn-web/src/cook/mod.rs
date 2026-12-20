@@ -5,6 +5,7 @@
 //! (RS-08, RS-24).
 
 pub mod clock;
+pub mod live_voice;
 pub mod safety;
 pub mod session;
 pub mod speak;
@@ -13,11 +14,18 @@ pub mod timer;
 pub mod voice;
 pub mod wake_lock;
 
+pub use live_voice::{
+    FakeLiveTokenClient, LiveTokenClient, LiveVoiceError, LiveVoiceSession, LiveVoiceState,
+    TokenOutcome,
+};
 pub use safety::{CookSafety, OfflineSafety};
 pub use session::{
     CookSession, TEXT_SIZE_DEFAULT_PX, TEXT_SIZE_MAX_PX, TEXT_SIZE_MIN_PX, TEXT_SIZE_STEP_PX,
 };
-pub use speak::{speak, stop_speaking, SpeakState};
+pub use speak::{
+    play_speech, speak, speak_step, stop_speaking, FakeSpeechClient, SpeakRoute, SpeakState,
+    SpeechClient, SpeechError, SpeechOutcome,
+};
 pub use store::{CookSessionStore, MemoryCookStore};
 pub use timer::{CookTimer, TimerState};
 pub use voice::{

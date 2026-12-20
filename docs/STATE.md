@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R16 (completa, pendiente de commit) | Última verificación: 2026-12-20
+- Fase actual: R17 (completa, pendiente de commit) | Última verificación: 2026-12-20
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -19,11 +19,12 @@
   - R14: voz en Cook Mode - `sazn-server::voice` (token efímero de Live API, TTL 120 s, caps y allowlist de locale, policy de minutos/créditos, log atribuible sin token), DTOs en `sazn-proto::voice` y gramática es/ca/en + barra de comandos con mic/mute en `sazn-web`; 449 tests del workspace
   - R15: TTS - `sazn-server::tts` (`POST /api/tts/speech` con policy y créditos, proveedor fake/HTTP, caps y allowlists), DTOs en `sazn-proto::tts` y botón de lectura en Cook Mode (`speak.*` es/ca/en); 479 tests del workspace
   - R16: Stripe + Plus - `sazn-server::billing` (webhook firmado e idempotente, checkout/portal OIDC, suscripciones → entitlement Plus, migración `0002_billing.sql`), DTOs en `sazn-proto::billing`; 530 tests del workspace (8/8 tests DB contra Postgres real)
+  - R17: cableado de cliente - `sazn-web::auth` (store detrás de trait, token redactado), `AuthGate`, `PlusActions` y `PlansScreen` sin precios, máquina de estados `LiveVoiceSession` + cliente de token, botón Speak contra server TTS con fallback al sintetizador del dispositivo; 560 tests del workspace
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R16; siguiente: R17 (resto del grupo R14-R20; leer BLUEPRINT §7.1/§8)
+  - Commit de R17; siguiente: R18 (resto del grupo R14-R20)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
@@ -40,3 +41,4 @@
   - R14: sesión socket de Live API en el cliente (WebSocket + streaming de audio) no implementada (protocolo no documentado en el repo, servicio no disponible); glue de SpeechRecognition solo hydrate, requiere prueba manual/E2E; provider real detrás de config
   - R15: llamada server-TTS desde el cliente web sin cablear (falta plumbing de auth en `sazn-web`); glue de SpeechSynthesis solo hydrate; provider real detrás de `SAZN_TTS_*`; `cargo fmt --all` acotado a los paquetes SAZN (ADR-0015)
   - R16: Stripe live nunca llamado (solo fake transport); precios/price IDs, período de gracia (hoy solo active/trialing dan Plus), nombres de rutas y URLs de redirect son decisiones de producto abiertas; impuestos/facturas/dunning son trabajo operativo fuera del repo
+  - R17: socket Live API del proveedor no implementado (protocolo no documentado en el repo; solo máquina de estados y cliente de token tras traits); transportes HTTP wasm (TTS/voz/billing) no implementados (traits + fakes); ruta `/login` OIDC y siembra de sesión son configuración de deploy

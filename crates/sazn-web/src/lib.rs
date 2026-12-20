@@ -17,6 +17,7 @@
 #![allow(clippy::must_use_candidate, clippy::needless_pass_by_value)]
 
 pub mod app;
+pub mod auth;
 pub mod components;
 pub mod cook;
 pub mod format;

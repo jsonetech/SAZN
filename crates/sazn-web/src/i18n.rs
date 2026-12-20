@@ -532,6 +532,44 @@ const ES: &[Entry] = &[
         "speak.unsupported",
         "Este navegador no puede leer en voz alta. El paso sigue en pantalla.",
     ),
+    ("auth.signed_out_title", "Inicia sesión para continuar"),
+    (
+        "auth.signed_out_body",
+        "Esta acción necesita tu cuenta. Cocinar, la seguridad y tus recetas guardadas no la necesitan.",
+    ),
+    ("auth.sign_in", "Iniciar sesión"),
+    ("plus.title", "Planes"),
+    (
+        "plus.subtitle",
+        "Tu cuenta, tus recetas y tu cocina. Los planes añaden créditos y funciones; lo esencial nunca se bloquea.",
+    ),
+    ("plus.free_name", "Gratis"),
+    (
+        "plus.free_summary",
+        "Biblioteca, Cook Mode completo, seguridad alimentaria y exportación.",
+    ),
+    ("plus.plus_name", "Plus"),
+    (
+        "plus.plus_summary",
+        "Más créditos de IA, voz y las funciones avanzadas que se vayan habilitando.",
+    ),
+    ("plus.family_name", "Familia"),
+    (
+        "plus.family_summary",
+        "Pensado para varios hogares: plan, compra y despensa compartidos.",
+    ),
+    ("plus.featured", "Recomendado"),
+    (
+        "plus.never_paywalled",
+        "Cocinar una receta guardada, la seguridad alimentaria y exportar nunca se bloquean.",
+    ),
+    ("plus.actions_aria", "Suscripción y facturación"),
+    ("plus.checkout_monthly", "Suscribirme, mensual"),
+    ("plus.checkout_yearly", "Suscribirme, anual"),
+    ("plus.portal", "Gestionar mi suscripción"),
+    ("plus.price_note", "El precio se muestra en la página de pago."),
+    ("plus.continue", "Continuar al pago"),
+    ("plus.error", "No se pudo abrir la página de pago. Reintenta."),
 ];
 
 const CA: &[Entry] = &[
@@ -828,6 +866,44 @@ const CA: &[Entry] = &[
         "speak.unsupported",
         "Aquest navegador no pot llegir en veu alta. El pas segueix a la pantalla.",
     ),
+    ("auth.signed_out_title", "Inicia sessió per continuar"),
+    (
+        "auth.signed_out_body",
+        "Aquesta acció necessita el teu compte. Cuinar, la seguretat i les teves receptes desades no el necessiten.",
+    ),
+    ("auth.sign_in", "Inicia sessió"),
+    ("plus.title", "Plans"),
+    (
+        "plus.subtitle",
+        "El teu compte, les teves receptes i la teva cuina. Els plans afegeixen crèdits i funcions; l'essencial no es bloqueja mai.",
+    ),
+    ("plus.free_name", "Gratuït"),
+    (
+        "plus.free_summary",
+        "Biblioteca, Cook Mode complet, seguretat alimentària i exportació.",
+    ),
+    ("plus.plus_name", "Plus"),
+    (
+        "plus.plus_summary",
+        "Més crèdits d'IA, veu i les funcions avançades que es vagin habilitant.",
+    ),
+    ("plus.family_name", "Família"),
+    (
+        "plus.family_summary",
+        "Pensat per a diverses llars: pla, compra i rebost compartits.",
+    ),
+    ("plus.featured", "Recomanat"),
+    (
+        "plus.never_paywalled",
+        "Cuinar una recepta desada, la seguretat alimentària i exportar no es bloquegen mai.",
+    ),
+    ("plus.actions_aria", "Subscripció i facturació"),
+    ("plus.checkout_monthly", "Subscripció mensual"),
+    ("plus.checkout_yearly", "Subscripció anual"),
+    ("plus.portal", "Gestiona la meva subscripció"),
+    ("plus.price_note", "El preu es mostra a la pàgina de pagament."),
+    ("plus.continue", "Continua al pagament"),
+    ("plus.error", "No s'ha pogut obrir la pàgina de pagament. Torna-ho a provar."),
 ];
 
 const EN: &[Entry] = &[
@@ -1115,6 +1191,44 @@ const EN: &[Entry] = &[
         "speak.unsupported",
         "This browser cannot read aloud. The step stays on screen.",
     ),
+    ("auth.signed_out_title", "Sign in to continue"),
+    (
+        "auth.signed_out_body",
+        "This action needs your account. Cooking, safety and your saved recipes do not.",
+    ),
+    ("auth.sign_in", "Sign in"),
+    ("plus.title", "Plans"),
+    (
+        "plus.subtitle",
+        "Your account, your recipes and your kitchen. Plans add credits and features; the essentials are never blocked.",
+    ),
+    ("plus.free_name", "Free"),
+    (
+        "plus.free_summary",
+        "Library, full Cook Mode, food safety and export.",
+    ),
+    ("plus.plus_name", "Plus"),
+    (
+        "plus.plus_summary",
+        "More AI credits, voice, and the advanced features as they roll out.",
+    ),
+    ("plus.family_name", "Family"),
+    (
+        "plus.family_summary",
+        "Made for several households: shared plan, shopping and pantry.",
+    ),
+    ("plus.featured", "Recommended"),
+    (
+        "plus.never_paywalled",
+        "Cooking a saved recipe, food safety and export are never blocked.",
+    ),
+    ("plus.actions_aria", "Subscription and billing"),
+    ("plus.checkout_monthly", "Subscribe, monthly"),
+    ("plus.checkout_yearly", "Subscribe, yearly"),
+    ("plus.portal", "Manage my subscription"),
+    ("plus.price_note", "The price is shown on the payment page."),
+    ("plus.continue", "Continue to payment"),
+    ("plus.error", "The payment page could not open. Try again."),
 ];
 
 #[cfg(test)]

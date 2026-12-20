@@ -8,7 +8,9 @@ use sazn_proto::{Ingredient, RecipeDetail, RecipeSummary, Review, ReviewSummary,
 use crate::cook::safety::CookSafety;
 use crate::cook::session::CookSession;
 use crate::i18n::{t_args, template, Locale};
-use crate::screens::{CookModeScreen, LibraryScreen, RecipeDetailScreen, ReviewScreen};
+use crate::screens::{
+    CookModeScreen, LibraryScreen, PlansScreen, RecipeDetailScreen, ReviewScreen,
+};
 use crate::shell::NavItem;
 use crate::state::ScreenState;
 
@@ -59,6 +61,8 @@ pub enum PageData {
         /// Previously saved session, when the client found one.
         resumable: Option<CookSession>,
     },
+    /// Plans and billing actions (never linked from Cook Mode, RS-24).
+    Plans,
 }
 
 impl PageData {
@@ -67,7 +71,7 @@ impl PageData {
     pub fn nav(&self) -> Option<NavItem> {
         match self {
             Self::Library { .. } => Some(NavItem::Library),
-            Self::Detail { .. } | Self::Review { .. } | Self::Cook { .. } => None,
+            Self::Detail { .. } | Self::Review { .. } | Self::Cook { .. } | Self::Plans => None,
         }
     }
 
@@ -85,6 +89,7 @@ impl PageData {
                 t_args(locale, "review.title", &[("recipe", recipe_title)])
             ),
             Self::Cook { session, .. } => format!("{} · SAZN", session.recipe_title),
+            Self::Plans => format!("{} · SAZN", template(locale, "plus.title")),
         }
     }
 }
@@ -144,5 +149,6 @@ pub fn App(
             />
         }
         .into_any(),
+        PageData::Plans => view! { <PlansScreen/> }.into_any(),
     }
 }
