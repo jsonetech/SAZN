@@ -9,6 +9,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 ## Scope
 - In scope: the Rust workspace, xtask architecture gate, `sazn-core`, `sazn-kkg`, `sazn-safety`, `sazn-proto`, `sazn-receipt`, `sazn-nexus`, `sazn-server`, `sazn-client`, `sazn-web`, plus process docs required by BLUEPRINT §3.1.
 - Out of scope: phases R14+ (voice, Stripe products, social layer, marketplace) until R13 is accepted; live NexusZT endpoint work in an external repo (tracked, not built here).
+- Note 2026-12-20: the user explicitly authorized R14-R20 after R13 closed, so the later-phase slices (R14 voice, R15 TTS, R16 Stripe + Plus, ...) are now in scope one milestone at a time.
 
 ## Constraints
 - Root `Cargo.toml` is the only version arbiter; edition 2021 + resolver 2; rust-version 1.90.
@@ -45,7 +46,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 
 ## Acceptance criteria
 Every task closes only when its phase gate passes:
-- `cargo fmt --all -- --check`
+- `cargo fmt -p sazn-core -p sazn-kkg -p sazn-safety -p sazn-proto -p sazn-receipt -p sazn-server -p sazn-client -p sazn-web -p sazn-nexus -p xtask -- --check` (ADR-0015; the external nexus-acp checkout has CRLF files)
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - `cargo test --workspace --locked`
 - `cargo run -p xtask -- arch`
