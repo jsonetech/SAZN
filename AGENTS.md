@@ -3,15 +3,17 @@
 SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Leptos SSR/hydrate client, Axum + Postgres server. Food-safety verdicts are computed server-side and cryptographically attested through NexusZT.
 
 ## Current repo state
-Documentation-only for now: `LICENSE` + `docs/`. No workspace, code, or CI exists yet. Do not invent code that contradicts the docs; when code and docs disagree, code wins and the doc gets a `docs/DECISIONS.md` entry.
+- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/`. Phases R0-R20 are implemented, verified and merged to `main` (PR #1, merge commit `5496d98`).
+- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0015), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
+- Do not invent code that contradicts the docs; when code and docs disagree, code wins and the doc gets a `docs/DECISIONS.md` entry.
 
 ## Read the contract before changing anything
-- `docs/BLUEPRINT.md` — master build contract: crate graph, root `Cargo.toml` template, workspace lints, rules RS-01..RS-30, phases R0–R13 (strict order).
-- `docs/SAFETY.md` — food-safety engine contract (`TRUST.md` section covers the NexusZT integration).
-- `docs/DESIGN.md` — visual system (`SOCIAL.md` and `ANEXO-A` cover social layer and server/web engineering).
+- `docs/BLUEPRINT.md` - master build contract: crate graph, root `Cargo.toml` template, workspace lints, rules RS-01..RS-30, phases R0-R13 (strict order).
+- `docs/SAFETY.md` - food-safety engine contract (`TRUST.md` section covers the NexusZT integration).
+- `docs/DESIGN.md` - visual system (`SOCIAL.md` and `ANEXO-A` cover social layer and server/web engineering).
 - Precedence: safety & privacy > SAFETY.md > TRUST.md > BLUEPRINT.md > agent preference.
 - Docs are written in Spanish; keep them in Spanish. Code, identifiers and code comments stay English and ASCII (crate name `sazn`, never `sazón` or tildes).
-- The git remote is `jsonetech/SAZN`; the `repository` URL inside the Cargo template (`SAZ-N`) is stale.
+- The git remote is `jsonetech/SAZN` (the repository URL inside the BLUEPRINT Cargo template still says `SAZ-N`; the real `Cargo.toml` is correct).
 
 ## Hard invariants (never violate even when it seems simpler)
 - Rust only; workspace `edition = "2021"` + `resolver = "2"`; `rust-version = "1.90"`. The root `Cargo.toml` is the only version arbiter.
@@ -22,19 +24,24 @@ Documentation-only for now: `LICENSE` + `docs/`. No workspace, code, or CI exist
 - Golden safety rule: never `Safe` if any ingredient has `canonical_id == None` or `confidence_bp < 7000`; absent proof means `Unknown`, never `Safe` by default.
 - Never disable tests, validations, security rules or the arch gate to make something pass.
 
-## Definition of Done (BLUEPRINT §3.4, once the workspace exists)
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo run -p xtask -- arch
-cargo deny check bans sources licenses
-cargo build -p sazn-core --target wasm32-unknown-unknown
-```
+## Commands
+- Full gate: `powershell -File scripts/ci.ps1` - the six DoD commands, exits on first failure, prints `ci: OK`.
+- Format gate is SCOPED: `cargo fmt --all` also walks the external `nexus-acp` checkout (`C:/Users/sonet/Documents/GitHub/NexusZT`, CRLF) and fails (ADR-0015). Use the `cargo fmt -p <packages> -- --check` list from `scripts/ci.ps1`; add new packages to it.
+- Single package: `cargo test -p sazn-core`, `cargo clippy -p sazn-safety --all-targets --locked -- -D warnings`.
+- DB integration tests: `crates/sazn-server/tests/postgres.rs` skip without `DATABASE_URL`; with a Postgres 16 instance they apply the sqlx migrations and run. `cargo test -p sazn-server --test postgres`.
+- WASM audit (RS-12): `bash scripts/audit-wasm.sh` rebuilds the hydrate wasm-release artifact and asserts no KKG/safety markers leak.
+- Bundle verification: `bash scripts/verify-bundle.sh <bundle-dir>` or the `sazn-verify` CLI in `sazn-receipt`.
+- The rest of the suite is hermetic (fake providers/transports for AI, TTS, voice and Stripe).
+
+## Architecture essentials
+- Dep graph: `sazn-core` (public, no_std) -> {`sazn-kkg`, `sazn-safety` (server-only secrets), `sazn-proto` (public DTOs)}; `sazn-server` also depends on kkg + safety; `sazn-proto` -> `sazn-client` (wasm) -> `sazn-web` (Leptos); `sazn-server` -> `sazn-nexus` -> `nexus-acp` types (compile time) -> HTTP sidecar to NexusZT (separate repo/process).
+- `cargo run -p xtask -- arch` enforces 7 rules: acyclic graph, no secret in client, no gateway linkage, core is `no_std`, client has no server deps, receipt is minimal, `no_std` crates declare deps directly.
+- `nexus-acp` comes from a local path checkout (`C:/Users/sonet/Documents/GitHub/NexusZT/crates/nexus-acp`, ADR-0006) declared in the root `Cargo.toml`; it is not published - other machines need their own path.
 
 ## Working conventions
-- Build phases R0–R13 in order; one milestone per iteration. Record assumptions/conflicts in `docs/DECISIONS.md` and live state in `docs/STATE.md`.
+- Phases build in strict order, one milestone per iteration. Record assumptions/conflicts in `docs/DECISIONS.md` and live state in `docs/STATE.md`.
 - Report honestly: implemented-and-verified vs implemented-without-verifying vs not-implemented.
 - Stop rule: never infer behavior from a file or API name; read the code first.
 - Product defaults: locales `es` (default), `ca`, `en`; metric units; no ads/tracking; OIDC auth; Postgres `LISTEN/NOTIFY` for realtime; Stripe for payments.
-- NexusZT integrates only as an HTTP sidecar plus `nexus-acp` types at compile time (gate `assert_no_gateway_linkage`). Whether `nexus-acp` is published or path-only is still unresolved in the docs.
+- Open product decisions (prices, grace period, redirect URLs, final license) are tracked in `docs/STATE.md` and the ADRs - do not invent them.
+- `.atl/` holds committed skill-registry agent config; leave it alone unless asked.
