@@ -1,0 +1,47 @@
+# STATE
+
+- Fase actual: entrega - PR y merge de `feat/sazn-rust-build` a main (R0-R20 completos) | Última verificación: 2026-12-20
+- Hecho y VERIFICADO:
+  - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
+  - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
+  - R2: `sazn-core::quant` (`ConfidenceBp`, `CentiStars`, `Quantity`, `MicroUsd`, `DeciCelsius`, `Seconds`, `MilliUnit`, `EpochSecs`, `EpochMs`) con 40 fixtures, round-trip serde y `canonical_strict` sobre un payload de prueba
+  - R3: `sazn-core` con módulos `error`, `ids`, `num`, `quantity`, `scale`, `units`, `normalize`, `detectors`; 51 tests con fixtures es/ca/en y proptest
+  - R4: `sazn-kkg` con 613 ingredientes, 2014 sinónimos es/ca/en, los 14 alérgenos EU y `resolve`/`allergens_of`; 14 tests
+  - R5: `sazn-safety` con motor server-side (regla dorada), Sanity, HCS diagnóstico y RTS; 25 tests (24 unitarios + tabla dorada de 12 casos)
+  - R6: `sazn-server` con Axum 0.8, OIDC, sqlx/Postgres, rate limit, guard SSRF, PolicyEngine y ledger de créditos; 62 tests unitarios + 2 de integración DB (skip sin `DATABASE_URL`)
+  - R7: `sazn-server::import` (JSON-LD/microdata sin IA, robots.txt RFC 9309, confianza 9500/8500/4000, límites MIME y tamaño); 114 tests unitarios de servidor (+52 de import) + 3 de integración
+  - R8: `sazn-receipt` + `sazn-nexus` (recibos firmados, verificación Merkle, bundle auto-verificable, cliente del sidecar con mapeo de errores); 243 tests del workspace; `nexus-acp` por ruta local (ADR-0006)
+  - R9: `sazn-server::ai` (capabilities con registry, guards de inyección/presupuesto, schema estricto y evals en bp; proveedor fake en tests); 290 tests del workspace
+  - R10: `sazn-proto` (DTOs de veredicto/receta), `sazn-client::config` y `sazn-web` (design system Leptos 0.7, shell, i18n es/ca/en, library/detail/review, Cook Mode stub); 346 tests del workspace
+  - R11: Cook Mode en `sazn-web` (pantalla always-on, 3 timers concurrentes con barra `aria-live`, pill de seguridad persistente, wake lock con fallback, sesión offline reanudable vía `CookSessionStore`, texto 24-40 px); 378 tests del workspace
+  - R12: verificación offline en `sazn-client` (cache tras `VerdictStore`, pubkey embebida, stale o cambio de engine → Unknown) y bundle de terceros con CLI `sazn-verify` en `sazn-receipt`; 400 tests del workspace
+  - R13: hardening - export de datos (`GET /api/account/export`) y borrado de cuenta idempotente con ledger pseudonimizado (`DELETE /api/account`), auditoría a11y con correcciones de contraste/ARIA, wasm hydrate 257,560 B gzip (< 300 KB) y auditoría WASM RS-12 sin marcadores del KKG; 413 tests del workspace
+  - R14: voz en Cook Mode - `sazn-server::voice` (token efímero de Live API, TTL 120 s, caps y allowlist de locale, policy de minutos/créditos, log atribuible sin token), DTOs en `sazn-proto::voice` y gramática es/ca/en + barra de comandos con mic/mute en `sazn-web`; 449 tests del workspace
+  - R15: TTS - `sazn-server::tts` (`POST /api/tts/speech` con policy y créditos, proveedor fake/HTTP, caps y allowlists), DTOs en `sazn-proto::tts` y botón de lectura en Cook Mode (`speak.*` es/ca/en); 479 tests del workspace
+  - R16: Stripe + Plus - `sazn-server::billing` (webhook firmado e idempotente, checkout/portal OIDC, suscripciones → entitlement Plus, migración `0002_billing.sql`), DTOs en `sazn-proto::billing`; 530 tests del workspace (8/8 tests DB contra Postgres real)
+  - R17: cableado de cliente - `sazn-web::auth` (store detrás de trait, token redactado), `AuthGate`, `PlusActions` y `PlansScreen` sin precios, máquina de estados `LiveVoiceSession` + cliente de token, botón Speak contra server TTS con fallback al sintetizador del dispositivo; 560 tests del workspace
+  - R18: slices menores - transportes HTTP wasm en `sazn-web::transport` (fetch vía web-sys para TTS/voz/billing, bearer redactado) y `POST /api/reviews` en `sazn-server` (OIDC, form o JSON, upsert por cuenta+receta, export GDPR y cascade); 581 tests del workspace (9/9 DB contra Postgres local)
+  - R19: slices menores - re-auditoría WASM RS-12 tras R14-R18 (257,544 B gzip, sin marcadores del KKG), test de token OIDC firmado válido (RS256 contra JWKS fake: acepta válido, rechaza clave ajena, expirado, issuer y audience incorrectos) y módulo `auth` que documenta `/login` como config de deploy; 586 tests del workspace
+  - Los seis comandos del Definition of Done pasan (`ci: OK`)
+- Hecho SIN verificar:
+  - Nada aún
+- En curso:
+  - PR y merge a main de la rama `feat/sazn-rust-build` (pedido del usuario 2026-12-20); pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
+- Bloqueos / dudas abiertas:
+  - ADR-0003 licencia final (humano)
+- Decisiones nuevas (→ DECISIONS.md):
+  - ADR-0001 … ADR-0015
+- Comandos que pasan:
+  - los seis comandos del Definition of Done
+- Deuda técnica conocida:
+  - 9 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)
+  - KKG: el plural catalán `ous` no resuelve (stem por debajo de `MIN_PLURAL_STEM_LEN`); evals: set dorado semilla de 12 recetas vs 200 por versión de modelo que exige EVALS.md
+  - R10: Playwright/axe no instalados (cobertura equivalente vía SSR markup + ARIA), wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta` pendientes
+  - R11: IndexedDB (`rexie`) sin conectar (store detrás de `CookSessionStore`), E2E real de navegador (Playwright/axe, modo avión) no ejecutable acá; wake lock/timers/resume cubiertos solo por tests de lógica/SSR
+  - R12: IndexedDB (`rexie`) aún sin conectar para `VerdictStore` (detrás del trait), E2E de navegador del camino offline pendiente, pubkey de producción es configuración de deploy (no vive en el repo)
+  - R13: axe-core, Lighthouse y wasm-opt no instalados (LCP/INP/CLS y gate de tamaño post-wasm-opt sin verificar; pasada manual VoiceOver/NVDA pendiente)
+  - R14: sesión socket de Live API en el cliente (WebSocket + streaming de audio) no implementada (protocolo no documentado en el repo, servicio no disponible); glue de SpeechRecognition solo hydrate, requiere prueba manual/E2E; provider real detrás de config
+  - R15: glue de SpeechSynthesis solo hydrate; provider real detrás de `SAZN_TTS_*`; `cargo fmt --all` acotado a los paquetes SAZN (ADR-0015)
+  - R16: Stripe live nunca llamado (solo fake transport); precios/price IDs, período de gracia (hoy solo active/trialing dan Plus), nombres de rutas y URLs de redirect son decisiones de producto abiertas; impuestos/facturas/dunning son trabajo operativo fuera del repo
+  - R17: socket Live API del proveedor no implementado (protocolo no documentado en el repo; solo máquina de estados y cliente de token tras traits); ruta `/login` OIDC y siembra de sesión son configuración de deploy
+  - R18: E2E de navegador del fetch real y del formulario de review sin JS no ejecutables acá; gate de Verified Cook solo en UI (verified_cooks sin vínculo a cuenta, documentado); rexie/IndexedDB sigue bloqueado por falta del crate

@@ -1,0 +1,23 @@
+[package]
+name = "sazn-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN client state, IndexedDB persistence and sync queue (WASM)."
+
+[dependencies]
+sazn-core = { path = "../sazn-core", version = "0.1" }
+sazn-proto = { path = "../sazn-proto", version = "0.1" }
+sazn-receipt = { path = "../sazn-receipt", version = "0.1" }
+serde = { workspace = true }
+
+[dev-dependencies]
+# Only to sign fixtures with a test keypair; the client never holds a key.
+ed25519-dalek = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

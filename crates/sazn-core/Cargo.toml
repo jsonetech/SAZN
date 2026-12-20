@@ -1,0 +1,22 @@
+[package]
+name = "sazn-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Shared SAZN core: quantities, units, scaling and detectors (no_std + alloc)."
+
+[dependencies]
+# Declared directly (not inherited): edition 2021 ignores
+# `default-features = false` on workspace deps, and this crate is no_std.
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+
+[dev-dependencies]
+# Tests run on the host with std, so they may inherit workspace deps.
+proptest = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

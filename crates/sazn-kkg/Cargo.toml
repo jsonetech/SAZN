@@ -1,0 +1,17 @@
+[package]
+name = "sazn-kkg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Secret SAZN knowledge: ingredient ontology, EU allergens, substitutions (no_std + alloc)."
+
+[dependencies]
+# Declared directly (not inherited): edition 2021 ignores
+# `default-features = false` on workspace deps, and this crate is no_std.
+sazn-core = { path = "../sazn-core", version = "0.1" }
+
+[lints]
+workspace = true

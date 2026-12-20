@@ -1,0 +1,80 @@
+# DECISIONS
+
+ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflicto vive acá.
+
+## ADR-0001 · Edition 2021 + resolver 2
+- **Contexto:** BLUEPRINT fija `edition = "2021"` y `resolver = "2"`; coincide con el workspace de NexusZT (verificado).
+- **Decisión:** mantener el template tal cual.
+- **Consecuencias:** Cargo ignora `default-features = false` en deps heredadas; los crates `no_std` declaran deps directas (gate `assert_no_std_paths`). Ver ADR-0005.
+
+## ADR-0002 · URL del repositorio
+- **Contexto:** el template del doc decía `github.com/jsonetech/SAZ-N`; el remoto real es `jsonetech/SAZN`.
+- **Decisión:** corregir a `SAZN` en `Cargo.toml`.
+- **Consecuencias:** el nombre con guion del doc es histórico; no copiarlo.
+
+## ADR-0003 · Licencia: MIT (template) vs Apache-2.0 (LICENSE existente)
+- **Contexto:** el repo ya traía `LICENSE` Apache-2.0; el template del workspace declara `license = "MIT"`.
+- **Decisión:** conservar los tres archivos (`LICENSE` Apache-2.0, `LICENSE-APACHE`, `LICENSE-MIT`), declarar MIT en el manifest siguiendo el template, y marcar el conflicto.
+- **Consecuencias:** 🔴 decisión humana pendiente (negocio/legales). Hasta resolverla no publicar en crates.io ni distribuir binarios.
+
+## ADR-0004 · `cargo_metadata` y `anyhow` declarados en el workspace
+- **Contexto:** el template de `xtask` los usa pero el template raíz no los declaraba. Sin declaración, `xtask` no compila.
+- **Decisión:** agregarlos a `[workspace.dependencies]` (cargo_metadata 0.23, anyhow 1), verificados en crates.io.
+- **Consecuencias:** el root sigue siendo el único árbitro de versiones.
+
+## ADR-0005 · Deps directas en crates `no_std`
+- **Contexto:** trampa verificada de edition 2021: `default-features = false` se ignora en deps heredadas; `nx-assurance/Cargo.toml` de NexusZT lo documenta.
+- **Decisión:** `sazn-core`, `sazn-kkg` y `sazn-safety` declaran sus deps directamente, con `default-features = false`.
+- **Consecuencias:** el gate de la regla 7 del `xtask` lo verifica; no heredar deps en esos crates aunque el resto sí herede.
+
+## ADR-0006 · `nexus-acp`: fuente sin resolver
+- **Contexto:** no se pudo verificar si `nexus-acp` está publicado en crates.io, tiene tag estable o solo se consume por path.
+- **Decisión:** dejar la dependencia comentada con `⚠️ VERIFICAR`; `sazn-receipt` arranca vacío.
+- **Consecuencias:** 🔴 bloquea R8. Si solo existe por path/git, es decisión humana cómo fijarla (tag, pin de commit).
+- **Resolución (2026-12-19):** el humano eligió path local. Se usa `nexus-acp = { path = "C:/Users/sonet/Documents/GitHub/NexusZT/crates/nexus-acp", version = "0.1" }` (v0.1.0, Apache-2.0). Es la única copia en la máquina. Desbloquea R8; el path es específico de esta máquina y debe documentarse para otros entornos.
+
+## ADR-0007 · Leptos 0.7 marcado para verificar
+- **Contexto:** el template fija `leptos = "0.7"` sin confirmar la versión estable actual.
+- **Decisión:** no usar Leptos hasta R10; verificar la versión estable antes (`cargo search leptos`).
+- **Consecuencias:** ninguna en R0–R9.
+
+## ADR-0008 · `docs/TRUST.md` y `docs/SOCIAL.md` como índices
+- **Contexto:** el contrato exige ambos archivos, pero su texto canónico ya vive dentro de `SAFETY.md` (§ TRUST) y `DESIGN.md` (§ SOCIAL).
+- **Decisión:** crear ambos como índices que apuntan a la sección canónica en lugar de duplicar contenido (la duplicación diverge).
+- **Consecuencias:** una sola fuente de verdad; los índices se actualizan si cambia la sección.
+
+## ADR-0009 · `print_stdout` local en `xtask`
+- **Contexto:** Cargo no permite `[lints] workspace = true` junto con overrides por lint.
+- **Decisión:** `xtask` hereda los lints del workspace y la salida del gate se permite con `#[allow(clippy::print_stdout)]` en una función documentada.
+- **Consecuencias:** el estándar de lints no se relaja globalmente.
+
+## ADR-0010 · Avisos de "unused workspace dependency"
+- **Contexto:** `cargo check` avisa por deps del workspace aún no consumidas (37 avisos en R0).
+- **Decisión:** mantenerlas: llegan con las fases siguientes. Son warnings de Cargo, no errores.
+- **Consecuencias:** ruido esperado hasta que cada crate las consuma.
+
+## ADR-0011 · `deny.toml` propio
+- **Contexto:** sin configuración, `cargo deny check licenses` rechaza todas las licencias (allowlist vacía por defecto).
+- **Decisión:** allowlist explícita (MIT, Apache-2.0, BSD, ISC, Unicode-3.0, Zlib, CC0, MPL-2.0, Unlicense), `wildcards = "deny"` y registro/git desconocidos denegados.
+- **Consecuencias:** toda licencia nueva requiere entrada aquí y justificación; coincidencias no usadas avisan pero no fallan.
+
+## ADR-0012 — Desviaciones de API de R3 respecto del bosquejo de SAFETY.md
+- **Contexto:** el bosquejo usa división entera con `/` y casts `as` (prohibidos por los lints del workspace: `integer_division`, `cast_possible_truncation`) y campos públicos en `Quantity`.
+- **Decisión:** conservar la API y semántica documentadas con campos privados, `Quantity::new -> Result<Self, CoreError>`, `checked_mul`/`checked_div` en lugar de `mul`/`div`, `div_euclid` sobre magnitudes no negativas, y conversión de µl a cucharadas a 15 ml por cucharada en `round_culinary`.
+- **Consecuencias:** los llamadores se adaptan; el contrato observable no cambia.
+
+## ADR-0013 - Licencia CDLA-Permissive-2.0 de `webpki-roots`
+- **Contexto:** `cargo deny` falla en R6 porque `webpki-roots` (cadena TLS de `sqlx`/`reqwest`) usa CDLA-Permissive-2.0, una licencia permisiva de datos que no estaba en la allowlist.
+- **Decisión:** agregar `CDLA-Permissive-2.0` a `[licenses].allow` en `deny.toml`; es permisiva y compatible con los objetivos del proyecto.
+- **Consecuencias:** la allowlist crece solo para esta dependencia de TLS; toda licencia nueva sigue requiriendo entrada aquí.
+
+## ADR-0014 - Licencia BSL-1.0 de `xxhash-rust`
+- **Contexto:** R10 agrega `leptos`/`server_fn`, que arrastran `xxhash-rust` bajo Boost Software License 1.0; `cargo deny` la rechazaba.
+- **Decisión:** agregar `BSL-1.0` a `[licenses].allow` en `deny.toml`; es una licencia permisiva compatible.
+- **Consecuencias:** allowlist actualizada; cualquier licencia nueva sigue pasando por este registro.
+
+## ADR-0015 - `cargo fmt` acotado a los paquetes del workspace
+- **Contexto:** `cargo fmt --all` también recorre la dependencia local por ruta `nexus-acp` (checkout de NexusZT con archivos CRLF), así que el gate de formato falla por un repo externo que no controlamos.
+- **Decisión:** `scripts/ci.ps1` formatea solo los paquetes de SAZN con `-p` explícitos; el checkout externo no se modifica.
+- **Consecuencias:** el gate sigue siendo estricto para nuestro código; al agregar un paquete al workspace hay que sumarlo a la lista del script.
+

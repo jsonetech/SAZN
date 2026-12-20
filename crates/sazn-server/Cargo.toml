@@ -1,0 +1,45 @@
+[package]
+name = "sazn-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN server: Axum HTTP API, orchestration and policy enforcement."
+
+[dependencies]
+# Path deps carry a version: deny.toml bans wildcard requirements.
+sazn-core = { path = "../sazn-core", version = "0.1" }
+# Server-side secrets: evidence verification and allergen knowledge stay here.
+sazn-kkg = { path = "../sazn-kkg", version = "0.1" }
+sazn-safety = { path = "../sazn-safety", version = "0.1" }
+# Wire DTOs: the server answers with the same contract the client deserializes.
+sazn-proto = { path = "../sazn-proto", version = "0.1" }
+axum = { workspace = true }
+chrono = { workspace = true }
+governor = { workspace = true }
+hickory-resolver = { workspace = true }
+hmac = { workspace = true }
+ipnet = { workspace = true }
+openidconnect = { workspace = true }
+reqwest = { workspace = true }
+scraper = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio-test = { workspace = true }
+
+[lints]
+workspace = true
