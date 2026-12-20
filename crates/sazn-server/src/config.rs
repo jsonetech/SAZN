@@ -150,6 +150,43 @@ impl fmt::Debug for TtsProviderSettings {
     }
 }
 
+/// Stripe billing settings. Present only when both the secret key and the
+/// webhook secret are configured; both are redacted in `Debug` output.
+///
+/// Price ids come from configuration because what Plus costs is a product
+/// decision: this repository never carries one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StripeSettings {
+    /// Stripe secret key (`SAZN_STRIPE_SECRET_KEY`). Never logged.
+    pub secret_key: Redacted,
+    /// Webhook signing secret (`SAZN_STRIPE_WEBHOOK_SECRET`). Never logged.
+    pub webhook_secret: Redacted,
+    /// Monthly Plus price id (`SAZN_STRIPE_PRICE_PLUS_MONTHLY`).
+    pub price_plus_monthly: Option<String>,
+    /// Yearly Plus price id (`SAZN_STRIPE_PRICE_PLUS_YEARLY`).
+    pub price_plus_yearly: Option<String>,
+    /// Redirect after a successful checkout (`SAZN_STRIPE_SUCCESS_URL`).
+    pub success_url: String,
+    /// Redirect after a canceled checkout (`SAZN_STRIPE_CANCEL_URL`).
+    pub cancel_url: String,
+    /// Redirect back from the billing portal (`SAZN_STRIPE_PORTAL_RETURN_URL`).
+    pub portal_return_url: String,
+}
+
+impl fmt::Debug for StripeSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StripeSettings")
+            .field("secret_key", &self.secret_key)
+            .field("webhook_secret", &self.webhook_secret)
+            .field("price_plus_monthly", &self.price_plus_monthly)
+            .field("price_plus_yearly", &self.price_plus_yearly)
+            .field("success_url", &self.success_url)
+            .field("cancel_url", &self.cancel_url)
+            .field("portal_return_url", &self.portal_return_url)
+            .finish()
+    }
+}
+
 /// OIDC settings. Present only when both issuer and audience are configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcSettings {
@@ -160,6 +197,13 @@ pub struct OidcSettings {
     /// Provider JWKS endpoint for offline signature checks.
     pub jwks_uri: Option<String>,
 }
+
+/// Default web redirects when Stripe is configured without explicit URLs.
+/// The web app has no billing page yet, so these are development placeholders;
+/// production deployments must set real ones.
+const DEFAULT_BILLING_SUCCESS_URL: &str = "http://127.0.0.1:3000/?billing=success";
+const DEFAULT_BILLING_CANCEL_URL: &str = "http://127.0.0.1:3000/?billing=cancel";
+const DEFAULT_BILLING_PORTAL_RETURN_URL: &str = "http://127.0.0.1:3000/";
 
 /// Full server configuration. The documented fields mirror BLUEPRINT §0.2.
 #[derive(Debug, Clone)]
@@ -192,6 +236,13 @@ pub struct AppConfig {
     pub tts_provider: Option<TtsProviderSettings>,
     /// TTS provider call timeout (`SAZN_TTS_TIMEOUT_MS`, 10000).
     pub tts_timeout_ms: u64,
+    /// Stripe billing settings. `None` disables checkout, portal and webhooks.
+    pub stripe: Option<StripeSettings>,
+    /// Stripe API call timeout (`SAZN_STRIPE_TIMEOUT_MS`, 10000).
+    pub stripe_timeout_ms: u64,
+    /// Accepted age of a webhook timestamp
+    /// (`SAZN_STRIPE_WEBHOOK_TOLERANCE_SECS`, 300).
+    pub stripe_webhook_tolerance_secs: u64,
     /// The `NexusZT` sidecar base URL.
     pub nexus_base_url: String,
     /// The `NexusZT` sidecar timeout.
@@ -233,6 +284,9 @@ impl Default for AppConfig {
             voice_timeout_ms: 10_000,
             tts_provider: None,
             tts_timeout_ms: 10_000,
+            stripe: None,
+            stripe_timeout_ms: 10_000,
+            stripe_webhook_tolerance_secs: 300,
             nexus_base_url: "http://127.0.0.1:3002".to_owned(),
             nexus_timeout_ms: 5_000,
             request_body_limit_bytes: 10 * 1024 * 1024,
@@ -252,8 +306,9 @@ impl AppConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError`] when a variable is malformed or when only part
-    /// of the OIDC triple is set.
+    /// Returns [`ConfigError`] when a variable is malformed or when only half
+    /// of a required pair (OIDC issuer/audience, AI, voice, TTS or Stripe
+    /// credentials) is set.
     pub fn from_env(env: &dyn Env) -> Result<Self, ConfigError> {
         let defaults = Self::default();
         let bind_addr = parse_var(env, "SAZN_BIND_ADDR", defaults.bind_addr)?;
@@ -261,30 +316,13 @@ impl AppConfig {
         let nexus_base_url = env
             .var("SAZN_NEXUS_BASE_URL")
             .unwrap_or(defaults.nexus_base_url);
-        let oidc = match (env.var("SAZN_OIDC_ISSUER"), env.var("SAZN_OIDC_AUDIENCE")) {
-            (Some(issuer), Some(audience)) => Some(OidcSettings {
-                issuer,
-                audience,
-                jwks_uri: env.var("SAZN_OIDC_JWKS_URI"),
-            }),
-            (None, None) => None,
-            (issuer, _) => {
-                return Err(ConfigError::MissingVariable {
-                    key: if issuer.is_none() {
-                        "SAZN_OIDC_ISSUER"
-                    } else {
-                        "SAZN_OIDC_AUDIENCE"
-                    }
-                    .to_owned(),
-                })
-            }
-        };
-        let ai_provider = optional_credential(env, "SAZN_AI_BASE_URL", "SAZN_AI_API_KEY")?
-            .map(|(base_url, api_key)| AiProviderSettings { base_url, api_key });
-        let voice_provider = optional_credential(env, "SAZN_VOICE_BASE_URL", "SAZN_VOICE_API_KEY")?
-            .map(|(base_url, api_key)| VoiceProviderSettings { base_url, api_key });
-        let tts_provider = optional_credential(env, "SAZN_TTS_BASE_URL", "SAZN_TTS_API_KEY")?
-            .map(|(base_url, api_key)| TtsProviderSettings { base_url, api_key });
+        let oidc = load_oidc(env)?;
+        let Providers {
+            ai: ai_provider,
+            voice: voice_provider,
+            tts: tts_provider,
+            stripe,
+        } = load_providers(env)?;
         Ok(Self {
             bind_addr,
             database_url,
@@ -295,6 +333,17 @@ impl AppConfig {
             voice_timeout_ms: parse_var(env, "SAZN_VOICE_TIMEOUT_MS", defaults.voice_timeout_ms)?,
             tts_provider,
             tts_timeout_ms: parse_var(env, "SAZN_TTS_TIMEOUT_MS", defaults.tts_timeout_ms)?,
+            stripe,
+            stripe_timeout_ms: parse_var(
+                env,
+                "SAZN_STRIPE_TIMEOUT_MS",
+                defaults.stripe_timeout_ms,
+            )?,
+            stripe_webhook_tolerance_secs: parse_var(
+                env,
+                "SAZN_STRIPE_WEBHOOK_TOLERANCE_SECS",
+                defaults.stripe_webhook_tolerance_secs,
+            )?,
             ai_timeout_ms: AiTimeouts {
                 fast_ms: parse_var(
                     env,
@@ -349,22 +398,98 @@ impl AppConfig {
     }
 }
 
-/// Reads a base URL plus an API key from `env`: both set is a provider, both
-/// absent disables it, and half of one is a configuration error naming the
-/// missing variable.
-fn optional_credential(
-    env: &dyn Env,
-    base_key: &str,
-    api_key: &str,
-) -> Result<Option<(String, Redacted)>, ConfigError> {
-    match (env.var(base_key), env.var(api_key)) {
-        (Some(base_url), Some(key)) => Ok(Some((base_url, Redacted::new(key)))),
+/// OIDC settings: both issuer and audience, or neither.
+fn load_oidc(env: &dyn Env) -> Result<Option<OidcSettings>, ConfigError> {
+    match (env.var("SAZN_OIDC_ISSUER"), env.var("SAZN_OIDC_AUDIENCE")) {
+        (Some(issuer), Some(audience)) => Ok(Some(OidcSettings {
+            issuer,
+            audience,
+            jwks_uri: env.var("SAZN_OIDC_JWKS_URI"),
+        })),
         (None, None) => Ok(None),
-        (base_url, _) => Err(ConfigError::MissingVariable {
-            key: if base_url.is_none() {
-                base_key
+        (issuer, _) => Err(ConfigError::MissingVariable {
+            key: if issuer.is_none() {
+                "SAZN_OIDC_ISSUER"
             } else {
-                api_key
+                "SAZN_OIDC_AUDIENCE"
+            }
+            .to_owned(),
+        }),
+    }
+}
+
+/// Optional provider settings, each present only when fully configured.
+#[derive(Debug, Default)]
+struct Providers {
+    ai: Option<AiProviderSettings>,
+    voice: Option<VoiceProviderSettings>,
+    tts: Option<TtsProviderSettings>,
+    stripe: Option<StripeSettings>,
+}
+
+/// Reads every optional provider configuration from `env`.
+fn load_providers(env: &dyn Env) -> Result<Providers, ConfigError> {
+    let ai =
+        optional_pair(env, "SAZN_AI_BASE_URL", "SAZN_AI_API_KEY")?.map(|(base_url, api_key)| {
+            AiProviderSettings {
+                base_url,
+                api_key: Redacted::new(api_key),
+            }
+        });
+    let voice = optional_pair(env, "SAZN_VOICE_BASE_URL", "SAZN_VOICE_API_KEY")?.map(
+        |(base_url, api_key)| VoiceProviderSettings {
+            base_url,
+            api_key: Redacted::new(api_key),
+        },
+    );
+    let tts =
+        optional_pair(env, "SAZN_TTS_BASE_URL", "SAZN_TTS_API_KEY")?.map(|(base_url, api_key)| {
+            TtsProviderSettings {
+                base_url,
+                api_key: Redacted::new(api_key),
+            }
+        });
+    let stripe = optional_pair(env, "SAZN_STRIPE_SECRET_KEY", "SAZN_STRIPE_WEBHOOK_SECRET")?.map(
+        |(secret_key, webhook_secret)| StripeSettings {
+            secret_key: Redacted::new(secret_key),
+            webhook_secret: Redacted::new(webhook_secret),
+            price_plus_monthly: env.var("SAZN_STRIPE_PRICE_PLUS_MONTHLY"),
+            price_plus_yearly: env.var("SAZN_STRIPE_PRICE_PLUS_YEARLY"),
+            success_url: env
+                .var("SAZN_STRIPE_SUCCESS_URL")
+                .unwrap_or_else(|| DEFAULT_BILLING_SUCCESS_URL.to_owned()),
+            cancel_url: env
+                .var("SAZN_STRIPE_CANCEL_URL")
+                .unwrap_or_else(|| DEFAULT_BILLING_CANCEL_URL.to_owned()),
+            portal_return_url: env
+                .var("SAZN_STRIPE_PORTAL_RETURN_URL")
+                .unwrap_or_else(|| DEFAULT_BILLING_PORTAL_RETURN_URL.to_owned()),
+        },
+    );
+    Ok(Providers {
+        ai,
+        voice,
+        tts,
+        stripe,
+    })
+}
+
+/// Reads two variables that are only meaningful together from `env`: both set
+/// is a configured pair, both absent disables the feature, and half of one is
+/// a configuration error naming the missing variable.
+fn optional_pair(
+    env: &dyn Env,
+    first_key: &str,
+    second_key: &str,
+) -> Result<Option<(String, String)>, ConfigError> {
+    match (env.var(first_key), env.var(second_key)) {
+        (Some(first), Some(second)) => Ok(Some((first, second))),
+        (None, None) => Ok(None),
+        (first, _) => Err(ConfigError::MissingVariable {
+            key: if first.is_none() {
+                first_key
+            } else {
+                second_key
             }
             .to_owned(),
         }),
@@ -580,6 +705,60 @@ mod tests {
         for (key, expected) in [
             ("SAZN_TTS_API_KEY", "SAZN_TTS_BASE_URL"),
             ("SAZN_TTS_BASE_URL", "SAZN_TTS_API_KEY"),
+        ] {
+            let env = FakeEnv::new(&[(key, "value")]);
+            assert!(
+                matches!(AppConfig::from_env(&env), Err(ConfigError::MissingVariable { key }) if key == expected),
+                "{key}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stripe_settings_are_optional_redacted_and_all_or_nothing() -> Result<(), ConfigError> {
+        let config = AppConfig::from_env(&FakeEnv::default())?;
+        assert!(config.stripe.is_none());
+        assert_eq!(config.stripe_timeout_ms, 10_000);
+        assert_eq!(config.stripe_webhook_tolerance_secs, 300);
+        let env = FakeEnv::new(&[
+            ("SAZN_STRIPE_SECRET_KEY", "sk_test_super_secret"),
+            ("SAZN_STRIPE_WEBHOOK_SECRET", "whsec_super_secret"),
+            ("SAZN_STRIPE_PRICE_PLUS_MONTHLY", "price_plus_monthly"),
+            ("SAZN_STRIPE_PRICE_PLUS_YEARLY", "price_plus_yearly"),
+            ("SAZN_STRIPE_SUCCESS_URL", "https://sazn.example/plus/ok"),
+            ("SAZN_STRIPE_TIMEOUT_MS", "2500"),
+            ("SAZN_STRIPE_WEBHOOK_TOLERANCE_SECS", "60"),
+        ]);
+        let config = AppConfig::from_env(&env)?;
+        assert_eq!(config.stripe_timeout_ms, 2_500);
+        assert_eq!(config.stripe_webhook_tolerance_secs, 60);
+        let Some(ref stripe) = config.stripe else {
+            return Ok(());
+        };
+        assert_eq!(
+            stripe.price_plus_monthly.as_deref(),
+            Some("price_plus_monthly")
+        );
+        assert_eq!(
+            stripe.price_plus_yearly.as_deref(),
+            Some("price_plus_yearly")
+        );
+        assert_eq!(stripe.success_url, "https://sazn.example/plus/ok");
+        // Unset URLs fall back to the documented development defaults.
+        assert_eq!(stripe.cancel_url, super::DEFAULT_BILLING_CANCEL_URL);
+        assert_eq!(
+            stripe.portal_return_url,
+            super::DEFAULT_BILLING_PORTAL_RETURN_URL
+        );
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("sk_test_super_secret"));
+        assert!(!rendered.contains("whsec_super_secret"));
+        assert!(rendered.contains("Redacted"));
+        // Half a configuration is an error that names the missing key.
+        for (key, expected) in [
+            ("SAZN_STRIPE_WEBHOOK_SECRET", "SAZN_STRIPE_SECRET_KEY"),
+            ("SAZN_STRIPE_SECRET_KEY", "SAZN_STRIPE_WEBHOOK_SECRET"),
         ] {
             let env = FakeEnv::new(&[(key, "value")]);
             assert!(

@@ -198,6 +198,25 @@ impl PolicyEngine {
         PolicyDecision::Allowed
     }
 
+    /// Whether a new subscription may be bought for `plan`.
+    ///
+    /// Only Free accounts may start a checkout: buying a second subscription
+    /// on top of an existing one is a support burden, and the billing portal
+    /// is the documented way to change or cancel a paid plan.
+    #[must_use]
+    pub fn check_subscription_purchase(&self, plan: Plan) -> PolicyDecision {
+        match plan {
+            Plan::Free => PolicyDecision::Allowed,
+            Plan::Plus | Plan::Family => PolicyDecision::Denied(DenialReason {
+                code: "ALREADY_SUBSCRIBED",
+                detail: format!(
+                    "plan `{}` already has a subscription; use the billing portal",
+                    plan.as_str()
+                ),
+            }),
+        }
+    }
+
     /// Checks plan limits and credits before an AI capability runs.
     #[must_use]
     pub fn check_ai_capability(

@@ -8,6 +8,7 @@ use sazn_server::ai::AiService;
 use sazn_server::auth::jwks::{HttpJwksSource, JwksCache, SystemClock};
 use sazn_server::auth::oidc::OidcVerifier;
 use sazn_server::auth::TokenVerifier;
+use sazn_server::billing::BillingService;
 use sazn_server::config::{AppConfig, ProcessEnv};
 use sazn_server::layers::rate_limit::RateLimitState;
 use sazn_server::policy::PolicyEngine;
@@ -75,6 +76,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if tts.is_none() {
         tracing::info!("TTS is not configured: Cook Mode keeps browser synthesis only");
     }
+    let billing = BillingService::from_config(&config)?.map(Arc::new);
+    if billing.is_none() {
+        tracing::info!("Stripe is not configured: checkout, portal and webhooks answer 503");
+    }
     let bind_addr = config.bind_addr;
     let state = Arc::new(AppState {
         db: pool,
@@ -87,6 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         ai,
         voice,
         tts,
+        billing,
     });
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;

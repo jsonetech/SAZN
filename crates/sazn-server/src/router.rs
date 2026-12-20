@@ -59,6 +59,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/import/text", post(handlers::import_text))
         .route("/api/voice/live-token", post(handlers::voice_live_token))
         .route("/api/tts/speech", post(handlers::tts_speech))
+        .route("/api/stripe/webhook", post(handlers::stripe_webhook))
+        .route("/api/billing/checkout", post(handlers::billing_checkout))
+        .route("/api/billing/portal", post(handlers::billing_portal))
         .route(
             "/api/shopping/{list_id}/events",
             get(handlers::shopping_events),
@@ -94,7 +97,10 @@ mod tests {
 
     use super::router;
     use crate::auth::{AuthError, TokenVerifier, VerifiedClaims, VerifyFuture};
-    use crate::config::AppConfig;
+    use crate::billing::provider::{FakeStripe, FakeStripeReply};
+    use crate::billing::webhook::signature_header;
+    use crate::billing::{BillingService, BillingSettings, PriceCatalog};
+    use crate::config::{AppConfig, Redacted};
     use crate::db;
     use crate::layers::rate_limit::{RateLimitConfig, RateLimitState};
     use crate::policy::PolicyEngine;
@@ -163,12 +169,60 @@ mod tests {
             ai: None,
             voice: None,
             tts: None,
+            billing: None,
             config,
         }))
     }
 
     fn verifier(fail: bool) -> Arc<dyn TokenVerifier> {
         Arc::new(FakeVerifier { fail })
+    }
+
+    const WEBHOOK_SECRET: &str = "whsec_test_secret";
+
+    fn billing_service(replies: Vec<FakeStripeReply>) -> BillingService {
+        BillingService::new(
+            Arc::new(FakeStripe::new(replies)),
+            BillingSettings {
+                prices: PriceCatalog {
+                    plus_monthly: Some("price_plus_monthly".to_owned()),
+                    plus_yearly: Some("price_plus_yearly".to_owned()),
+                },
+                success_url: "https://sazn.example/plus?ok=1".to_owned(),
+                cancel_url: "https://sazn.example/plus?cancel=1".to_owned(),
+                portal_return_url: "https://sazn.example/account".to_owned(),
+                webhook_tolerance_s: 300,
+            },
+            Redacted::new(WEBHOOK_SECRET.to_owned()),
+        )
+    }
+
+    fn with_billing(base: &Arc<AppState>, billing: BillingService) -> Arc<AppState> {
+        Arc::new(AppState {
+            db: base.db.clone(),
+            config: base.config.clone(),
+            policy: Arc::clone(&base.policy),
+            auth: base.auth.clone(),
+            realtime: Notifier::new(16),
+            rate_limit: RateLimitState::new(base.config.rate_limit),
+            fetcher: Arc::clone(&base.fetcher),
+            ai: base.ai.clone(),
+            voice: base.voice.clone(),
+            tts: base.tts.clone(),
+            billing: Some(Arc::new(billing)),
+        })
+    }
+
+    fn post_webhook(body: &str, signature: Option<&str>) -> Result<Request<Body>, Box<dyn Error>> {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/stripe/webhook")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, body.len());
+        if let Some(signature) = signature {
+            builder = builder.header("Stripe-Signature", signature);
+        }
+        Ok(builder.body(Body::from(body.to_owned()))?)
     }
 
     async fn send(app: &mut Router, request: Request<Body>) -> Response {
@@ -490,6 +544,7 @@ mod tests {
             ai: None,
             voice: None,
             tts: None,
+            billing: None,
         });
         let mut app = router(state);
         let body = format!("{{\"url\":\"https://example.com/{}\"}}", "a".repeat(200));
@@ -599,6 +654,7 @@ mod tests {
             ai: None,
             voice: Some(voice),
             tts: None,
+            billing: None,
         });
         let mut app = router(state);
         let request = bearer(post_json("/api/voice/live-token", "{\"locale\":\"ca\"}")?);
@@ -742,6 +798,7 @@ mod tests {
             ai: None,
             voice: None,
             tts: Some(tts),
+            billing: None,
         });
         let mut app = router(state);
         let request = bearer(post_json(
@@ -751,6 +808,203 @@ mod tests {
         let response = send(&mut app, request).await;
         // The plan lookup is the only remaining blocker: the provider is not
         // reached without entitlement and credits.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("DATABASE_UNAVAILABLE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stripe_webhook_without_configuration_is_503() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(None, 50, permissive_rate_limit())?);
+        let response = send(&mut app, post_webhook("{}", None)?).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("BILLING_NOT_CONFIGURED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stripe_webhook_requires_a_signature() -> Result<(), Box<dyn Error>> {
+        let base = test_state(None, 50, permissive_rate_limit())?;
+        let mut app = router(with_billing(&base, billing_service(Vec::new())));
+        // No auth header: the signature is the only credential.
+        let response = send(&mut app, post_webhook("{}", None)?).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_string(response)
+            .await?
+            .contains("BILLING_WEBHOOK_INVALID_SIGNATURE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stripe_webhook_rejects_a_forged_signature() -> Result<(), Box<dyn Error>> {
+        let base = test_state(None, 50, permissive_rate_limit())?;
+        let mut app = router(with_billing(&base, billing_service(Vec::new())));
+        let timestamp = chrono::Utc::now().timestamp();
+        let signature = format!("t={timestamp},v1=deadbeef");
+        let response = send(
+            &mut app,
+            post_webhook("{\"id\":\"evt_1\"}", Some(&signature))?,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_string(response)
+            .await?
+            .contains("BILLING_WEBHOOK_INVALID_SIGNATURE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stripe_webhook_rejects_an_expired_timestamp() -> Result<(), Box<dyn Error>> {
+        let body = "{\"id\":\"evt_1\",\"type\":\"invoice.paid\",\"data\":{\"object\":{}}}";
+        let stale = chrono::Utc::now().timestamp() - 3_600;
+        let signature = signature_header(WEBHOOK_SECRET, body.as_bytes(), stale);
+        let base = test_state(None, 50, permissive_rate_limit())?;
+        let mut app = router(with_billing(&base, billing_service(Vec::new())));
+        let response = send(&mut app, post_webhook(body, Some(&signature))?).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_string(response)
+            .await?
+            .contains("BILLING_WEBHOOK_EXPIRED_TIMESTAMP"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stripe_webhook_rejects_a_malformed_event_after_verification(
+    ) -> Result<(), Box<dyn Error>> {
+        let body = "{ not json";
+        let timestamp = chrono::Utc::now().timestamp();
+        let signature = signature_header(WEBHOOK_SECRET, body.as_bytes(), timestamp);
+        let base = test_state(None, 50, permissive_rate_limit())?;
+        let mut app = router(with_billing(&base, billing_service(Vec::new())));
+        let response = send(&mut app, post_webhook(body, Some(&signature))?).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_string(response)
+            .await?
+            .contains("BILLING_WEBHOOK_MALFORMED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stripe_webhook_with_a_valid_signature_reaches_the_database(
+    ) -> Result<(), Box<dyn Error>> {
+        let body = "{\"id\":\"evt_test_1\",\"type\":\"invoice.paid\",\"data\":{\"object\":{}}}";
+        let timestamp = chrono::Utc::now().timestamp();
+        let signature = signature_header(WEBHOOK_SECRET, body.as_bytes(), timestamp);
+        let base = test_state(None, 50, permissive_rate_limit())?;
+        let mut app = router(with_billing(&base, billing_service(Vec::new())));
+        let response = send(&mut app, post_webhook(body, Some(&signature))?).await;
+        // Signature accepted: the unreachable database is the only blocker.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("DATABASE_UNAVAILABLE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn billing_checkout_requires_auth() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = post_json("/api/billing/checkout", "{\"interval\":\"monthly\"}")?;
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn billing_checkout_validates_the_interval_first() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/billing/checkout",
+            "{\"interval\":\"weekly\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn billing_checkout_without_configuration_is_503() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/billing/checkout",
+            "{\"interval\":\"monthly\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("BILLING_NOT_CONFIGURED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn billing_checkout_with_configuration_reaches_the_policy_database(
+    ) -> Result<(), Box<dyn Error>> {
+        let base = test_state(Some(verifier(false)), 50, permissive_rate_limit())?;
+        let mut app = router(with_billing(&base, billing_service(Vec::new())));
+        let request = bearer(post_json(
+            "/api/billing/checkout",
+            "{\"interval\":\"monthly\"}",
+        )?);
+        let response = send(&mut app, request).await;
+        // The plan lookup is the only remaining blocker: no session is
+        // created without knowing the caller's plan.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("DATABASE_UNAVAILABLE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn billing_portal_requires_auth_and_configuration() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let portal = || {
+            Request::builder()
+                .method("POST")
+                .uri("/api/billing/portal")
+                .body(Body::empty())
+        };
+        let response = send(&mut app, portal()?).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = send(&mut app, bearer(portal()?)).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("BILLING_NOT_CONFIGURED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn billing_portal_with_configuration_reaches_the_database() -> Result<(), Box<dyn Error>>
+    {
+        let base = test_state(Some(verifier(false)), 50, permissive_rate_limit())?;
+        let mut app = router(with_billing(&base, billing_service(Vec::new())));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/billing/portal")
+            .body(Body::empty())?;
+        let response = send(&mut app, bearer(request)).await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(body_string(response)
             .await?

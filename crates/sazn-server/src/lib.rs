@@ -7,6 +7,7 @@
 pub mod account;
 pub mod ai;
 pub mod auth;
+pub mod billing;
 pub mod config;
 pub mod credits;
 pub mod db;

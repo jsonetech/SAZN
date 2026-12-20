@@ -6,6 +6,7 @@ use sqlx::PgPool;
 
 use crate::ai::AiService;
 use crate::auth::TokenVerifier;
+use crate::billing::BillingService;
 use crate::config::AppConfig;
 use crate::layers::rate_limit::RateLimitState;
 use crate::policy::PolicyEngine;
@@ -43,6 +44,9 @@ pub struct AppState {
     /// Server speech synthesis. `None` when no TTS provider is configured:
     /// Cook Mode keeps reading steps with the browser synthesizer.
     pub tts: Option<Arc<TtsService>>,
+    /// Stripe billing. `None` when Stripe is not configured: checkout,
+    /// portal and webhooks then answer `503` and plans stay as they are.
+    pub billing: Option<Arc<BillingService>>,
 }
 
 #[cfg(test)]

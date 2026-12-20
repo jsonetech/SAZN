@@ -13,7 +13,12 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use sazn_core::num::MicroUsd;
 use sazn_server::auth::{AuthError, TokenVerifier, VerifiedClaims, VerifyFuture};
-use sazn_server::config::AppConfig;
+use sazn_server::billing::provider::{
+    CheckoutSession, FakeStripe, FakeStripeReply, StripeCustomer, StripeSubscription,
+};
+use sazn_server::billing::webhook::signature_header;
+use sazn_server::billing::{BillingService, BillingSettings, PriceCatalog};
+use sazn_server::config::{AppConfig, Redacted};
 use sazn_server::credits::{append_entry, load_account, LedgerEntry, LedgerKind};
 use sazn_server::db;
 use sazn_server::layers::rate_limit::RateLimitState;
@@ -24,7 +29,7 @@ use sazn_server::ssrf::{
     HickoryHostResolver, ReqwestTransport, SafeFetcher, SsrfPolicy, FETCH_TIMEOUT, MAX_BODY_BYTES,
 };
 use sazn_server::state::AppState;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -135,6 +140,15 @@ impl TokenVerifier for FixedSubject {
 
 /// App state for one fixed subject against the test pool.
 fn app_state(pool: &PgPool, subject: &str) -> Result<Arc<AppState>, Box<dyn Error>> {
+    app_state_with_billing(pool, subject, None)
+}
+
+/// App state with an optional billing service layered in.
+fn app_state_with_billing(
+    pool: &PgPool,
+    subject: &str,
+    billing: Option<BillingService>,
+) -> Result<Arc<AppState>, Box<dyn Error>> {
     let config = AppConfig::default();
     Ok(Arc::new(AppState {
         db: pool.clone(),
@@ -151,6 +165,7 @@ fn app_state(pool: &PgPool, subject: &str) -> Result<Arc<AppState>, Box<dyn Erro
         ai: None,
         voice: None,
         tts: None,
+        billing: billing.map(Arc::new),
     }))
 }
 
@@ -290,6 +305,11 @@ async fn export_is_complete_and_scoped_to_the_authenticated_subject() -> Result<
         export.pointer("/usage/available_micro_usd"),
         Some(&serde_json::json!(1_000_000))
     );
+    // Billing records are part of the export even when the account has none.
+    assert_eq!(
+        export.pointer("/billing/subscriptions"),
+        Some(&serde_json::json!([]))
+    );
     let recipe_ids: Vec<String> = ["/recipes/0/id", "/recipes/1/id"]
         .iter()
         .filter_map(|path| {
@@ -411,6 +431,7 @@ async fn import_text_returns_a_parsed_recipe_through_the_handler() -> Result<(),
         ai: None,
         voice: None,
         tts: None,
+        billing: None,
     });
     let html = "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\
                 \"name\":\"Tortilla\",\"recipeIngredient\":[\"4 huevos\"],\
@@ -443,6 +464,308 @@ async fn import_text_returns_a_parsed_recipe_through_the_handler() -> Result<(),
         .bind(&uid)
         .execute(&pool)
         .await?;
+    sqlx::query("DELETE FROM users WHERE uid = $1")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
+
+/// Webhook secret the billing tests sign with.
+const WEBHOOK_SECRET: &str = "whsec_integration";
+
+/// One subscription object as Stripe sends it (API and webhook payload have
+/// the same shape).
+fn subscription_json(id: &str, customer: &str, status: &str, price: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "customer": customer,
+        "status": status,
+        "current_period_end": 1_700_086_400_i64,
+        "cancel_at_period_end": false,
+        "items": { "data": [ { "price": { "id": price } } ] }
+    })
+}
+
+/// Deserialized subscription for a scripted fake reply.
+fn subscription(
+    id: &str,
+    customer: &str,
+    status: &str,
+    price: &str,
+) -> Result<StripeSubscription, Box<dyn Error>> {
+    Ok(serde_json::from_value(subscription_json(
+        id, customer, status, price,
+    ))?)
+}
+
+/// Billing service backed by a scripted fake, with the test price ids.
+fn billing_service(replies: Vec<FakeStripeReply>) -> (BillingService, Arc<FakeStripe>) {
+    let fake = Arc::new(FakeStripe::new(replies));
+    let service = BillingService::new(
+        fake.clone(),
+        BillingSettings {
+            prices: PriceCatalog {
+                plus_monthly: Some("price_plus_monthly".to_owned()),
+                plus_yearly: Some("price_plus_yearly".to_owned()),
+            },
+            success_url: "https://sazn.example/plus?ok=1".to_owned(),
+            cancel_url: "https://sazn.example/plus?cancel=1".to_owned(),
+            portal_return_url: "https://sazn.example/account".to_owned(),
+            webhook_tolerance_s: 300,
+        },
+        Redacted::new(WEBHOOK_SECRET.to_owned()),
+    );
+    (service, fake)
+}
+
+/// A webhook request signed for `body` with `secret`, at the current instant.
+fn webhook_request(body: &str, secret: &str) -> Result<Request<Body>, Box<dyn Error>> {
+    let timestamp = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    )?;
+    let signature = signature_header(secret, body.as_bytes(), timestamp);
+    Ok(Request::builder()
+        .method("POST")
+        .uri("/api/stripe/webhook")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("Stripe-Signature", signature)
+        .body(Body::from(body.to_owned()))?)
+}
+
+#[tokio::test]
+async fn billing_webhook_grants_plus_and_replays_are_noops() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let uid = format!("test-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Billing Test')")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    let tag = Uuid::new_v4().simple().to_string();
+    let checkout_id = format!("evt_it_checkout_{tag}");
+
+    let (billing, fake) = billing_service(vec![FakeStripeReply::Subscription(Ok(subscription(
+        "sub_it_1",
+        "cus_it_1",
+        "active",
+        "price_plus_monthly",
+    )?))]);
+    let state = app_state_with_billing(&pool, &uid, Some(billing))?;
+
+    // A completed subscription checkout links the customer, reads the
+    // subscription back from the provider and grants Plus.
+    let checkout = serde_json::json!({
+        "id": checkout_id,
+        "type": "checkout.session.completed",
+        "data": { "object": {
+            "customer": "cus_it_1",
+            "subscription": "sub_it_1",
+            "client_reference_id": uid,
+            "mode": "subscription"
+        } }
+    })
+    .to_string();
+    let response = router(Arc::clone(&state))
+        .oneshot(webhook_request(&checkout, WEBHOOK_SECRET)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let plan: String = sqlx::query_scalar("SELECT entitlement_plan FROM users WHERE uid = $1")
+        .bind(&uid)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(plan, "plus");
+    let expires: Option<i64> = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM entitlement_expires_at)::bigint FROM users WHERE uid = $1",
+    )
+    .bind(&uid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(expires, Some(1_700_086_400));
+    assert_eq!(fake.requested_subscriptions(), vec!["sub_it_1".to_owned()]);
+
+    // A replay of the same event id changes nothing and calls no provider.
+    let response = router(Arc::clone(&state))
+        .oneshot(webhook_request(&checkout, WEBHOOK_SECRET)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await?;
+    let ack: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(ack.pointer("/duplicate"), Some(&serde_json::json!(true)));
+    assert_eq!(fake.requested_subscriptions().len(), 1);
+
+    sqlx::query("DELETE FROM stripe_webhook_events WHERE event_id = $1")
+        .bind(&checkout_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM users WHERE uid = $1")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
+
+/// Stored plan and renewal instant of `uid`.
+async fn stored_entitlement(
+    pool: &PgPool,
+    uid: &str,
+) -> Result<(String, Option<i64>), Box<dyn Error>> {
+    let row = sqlx::query(
+        "SELECT entitlement_plan, \
+         EXTRACT(EPOCH FROM entitlement_expires_at)::bigint AS expires \
+         FROM users WHERE uid = $1",
+    )
+    .bind(uid)
+    .fetch_one(pool)
+    .await?;
+    Ok((row.try_get("entitlement_plan")?, row.try_get("expires")?))
+}
+
+#[tokio::test]
+async fn billing_webhook_never_trusts_an_unconfigured_price() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let uid = format!("test-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Billing Price Test')")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO stripe_customers (uid, customer_id) VALUES ($1, 'cus_it_2')")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    let tag = Uuid::new_v4().simple().to_string();
+    let active_id = format!("evt_it_active_{tag}");
+    let unknown_id = format!("evt_it_unknown_{tag}");
+    let canceled_id = format!("evt_it_canceled_{tag}");
+    let (billing, _fake) = billing_service(Vec::new());
+    let state = app_state_with_billing(&pool, &uid, Some(billing))?;
+    let event = |id: &str, kind: &str, object: serde_json::Value| {
+        serde_json::json!({ "id": id, "type": kind, "data": { "object": object } }).to_string()
+    };
+
+    // A configured price on an active subscription grants Plus.
+    let active = event(
+        &active_id,
+        "customer.subscription.updated",
+        subscription_json("sub_it_2", "cus_it_2", "active", "price_plus_monthly"),
+    );
+    let response = router(Arc::clone(&state))
+        .oneshot(webhook_request(&active, WEBHOOK_SECRET)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        stored_entitlement(&pool, &uid).await?,
+        ("plus".to_owned(), Some(1_700_086_400))
+    );
+
+    // The same active subscription on an unconfigured price drops it: an
+    // unknown price never grants and an amount never promotes a plan.
+    let unknown = event(
+        &unknown_id,
+        "customer.subscription.updated",
+        subscription_json("sub_it_2", "cus_it_2", "active", "price_invented"),
+    );
+    let response = router(Arc::clone(&state))
+        .oneshot(webhook_request(&unknown, WEBHOOK_SECRET)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        stored_entitlement(&pool, &uid).await?,
+        ("free".to_owned(), None)
+    );
+
+    // A forged signature is refused before anything is stored or changed.
+    let response = router(Arc::clone(&state))
+        .oneshot(webhook_request(&unknown, "whsec_wrong")?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // Cancellation keeps the account at Free.
+    let canceled = event(
+        &canceled_id,
+        "customer.subscription.deleted",
+        subscription_json("sub_it_2", "cus_it_2", "canceled", "price_plus_monthly"),
+    );
+    let response = router(Arc::clone(&state))
+        .oneshot(webhook_request(&canceled, WEBHOOK_SECRET)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_entitlement(&pool, &uid).await?.0, "free");
+
+    for event_id in [active_id, unknown_id, canceled_id] {
+        sqlx::query("DELETE FROM stripe_webhook_events WHERE event_id = $1")
+            .bind(&event_id)
+            .execute(&pool)
+            .await?;
+    }
+    sqlx::query("DELETE FROM users WHERE uid = $1")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn billing_checkout_creates_the_customer_and_the_session() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let uid = format!("test-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Checkout Test')")
+        .bind(&uid)
+        .execute(&pool)
+        .await?;
+    let (billing, fake) = billing_service(vec![
+        FakeStripeReply::Customer(Ok(StripeCustomer {
+            id: "cus_it_checkout".to_owned(),
+        })),
+        FakeStripeReply::Checkout(Ok(CheckoutSession {
+            id: "cs_it_1".to_owned(),
+            url: "https://checkout.stripe.example/cs_it_1".to_owned(),
+        })),
+    ]);
+    let state = app_state_with_billing(&pool, &uid, Some(billing))?;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/billing/checkout")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{\"interval\":\"yearly\"}"))?;
+    let response = router(state).oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await?;
+    let payload: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(
+        payload.pointer("/session_id"),
+        Some(&serde_json::json!("cs_it_1"))
+    );
+    assert_eq!(
+        payload.pointer("/url"),
+        Some(&serde_json::json!(
+            "https://checkout.stripe.example/cs_it_1"
+        ))
+    );
+    // The customer link is persisted before the session is returned.
+    let customer: String =
+        sqlx::query_scalar("SELECT customer_id FROM stripe_customers WHERE uid = $1")
+            .bind(&uid)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(customer, "cus_it_checkout");
+    let checkouts = fake.requested_checkouts();
+    assert_eq!(checkouts.len(), 1);
+    let Some(sent) = checkouts.first() else {
+        return Ok(());
+    };
+    assert_eq!(sent.price_id, "price_plus_yearly");
+    assert_eq!(sent.uid, uid);
+    assert_eq!(sent.customer_id, "cus_it_checkout");
+
     sqlx::query("DELETE FROM users WHERE uid = $1")
         .bind(&uid)
         .execute(&pool)

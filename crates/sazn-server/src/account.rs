@@ -50,6 +50,8 @@ pub struct DataExport {
     pub verified_cooks: Vec<VerifiedCookRecord>,
     /// Shopping items the account added, including soft-deleted ones.
     pub shopping_items: Vec<ShoppingItemRecord>,
+    /// Stripe billing records linked to the account.
+    pub billing: BillingRecord,
     /// Integer usage summary derived from the credit ledger.
     pub usage: UsageSummary,
     /// What is intentionally absent, in English API text.
@@ -162,6 +164,34 @@ pub struct ShoppingItemRecord {
     pub rev: i32,
 }
 
+/// Stripe billing records linked to the account.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BillingRecord {
+    /// Stripe customer id, when the account ever started a checkout.
+    pub stripe_customer_id: Option<String>,
+    /// Stored subscriptions, ordered by subscription id.
+    pub subscriptions: Vec<SubscriptionRecord>,
+}
+
+/// One stored Stripe subscription.
+#[derive(Debug, Clone, Serialize)]
+pub struct SubscriptionRecord {
+    /// Provider subscription id.
+    pub subscription_id: String,
+    /// Provider customer id.
+    pub customer_id: String,
+    /// Normalized state (`none`, `active`, `past_due`, `canceled`).
+    pub state: String,
+    /// Raw Stripe status.
+    pub stripe_status: String,
+    /// Resolved price id, never an amount.
+    pub price_id: Option<String>,
+    /// End of the current period, Unix seconds.
+    pub current_period_end_epoch_s: Option<i64>,
+    /// Whether it ends at the period end instead of renewing.
+    pub cancel_at_period_end: bool,
+}
+
 /// Integer usage summary derived from the credit ledger.
 #[derive(Debug, Clone, Serialize)]
 pub struct UsageSummary {
@@ -224,6 +254,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
     let recipes = load_recipes(pool, uid).await?;
     let verified_cooks = load_verified_cooks(pool, uid).await?;
     let shopping_items = load_shopping_items(pool, uid).await?;
+    let billing = load_billing(pool, uid).await?;
     let usage = load_usage(pool, uid).await?;
     Ok(DataExport {
         schema_version: EXPORT_SCHEMA_VERSION,
@@ -232,6 +263,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
         recipes,
         verified_cooks,
         shopping_items,
+        billing,
         usage,
         notes: EXPORT_NOTES.to_vec(),
     })
@@ -355,6 +387,40 @@ async fn load_shopping_items(
     Ok(items)
 }
 
+/// Stripe customer link and subscriptions of `uid`, oldest subscription first.
+async fn load_billing(pool: &PgPool, uid: &str) -> Result<BillingRecord, AppError> {
+    let stripe_customer_id: Option<String> =
+        sqlx::query_scalar("SELECT customer_id FROM stripe_customers WHERE uid = $1")
+            .bind(uid)
+            .fetch_optional(pool)
+            .await?;
+    let rows = sqlx::query(
+        "SELECT subscription_id, customer_id, state, stripe_status, price_id, \
+         EXTRACT(EPOCH FROM current_period_end)::bigint AS period_end_epoch_s, \
+         cancel_at_period_end \
+         FROM stripe_subscriptions WHERE uid = $1 ORDER BY subscription_id",
+    )
+    .bind(uid)
+    .fetch_all(pool)
+    .await?;
+    let mut subscriptions = Vec::with_capacity(rows.len());
+    for row in rows {
+        subscriptions.push(SubscriptionRecord {
+            subscription_id: row.try_get("subscription_id")?,
+            customer_id: row.try_get("customer_id")?,
+            state: row.try_get("state")?,
+            stripe_status: row.try_get("stripe_status")?,
+            price_id: row.try_get("price_id")?,
+            current_period_end_epoch_s: row.try_get("period_end_epoch_s")?,
+            cancel_at_period_end: row.try_get("cancel_at_period_end")?,
+        });
+    }
+    Ok(BillingRecord {
+        stripe_customer_id,
+        subscriptions,
+    })
+}
+
 /// Integer usage summary: the replayed account plus per-capability spend.
 async fn load_usage(pool: &PgPool, uid: &str) -> Result<UsageSummary, AppError> {
     let account = credits::load_account(pool, uid)
@@ -476,6 +542,10 @@ mod tests {
             recipes: Vec::new(),
             verified_cooks: Vec::new(),
             shopping_items: Vec::new(),
+            billing: super::BillingRecord {
+                stripe_customer_id: Some("cus_test".to_owned()),
+                subscriptions: Vec::new(),
+            },
             usage: super::UsageSummary {
                 available_micro_usd: 750,
                 held_micro_usd: 0,
@@ -499,6 +569,10 @@ mod tests {
         assert_eq!(
             json.pointer("/usage/available_micro_usd"),
             Some(&serde_json::json!(750))
+        );
+        assert_eq!(
+            json.pointer("/billing/stripe_customer_id"),
+            Some(&serde_json::json!("cus_test"))
         );
         // The document is attributed to its owner and never carries another
         // identity or an internal deduplication key.

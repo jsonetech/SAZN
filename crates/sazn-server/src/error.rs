@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::ai::capability::AiError;
 use crate::auth::AuthError;
+use crate::billing::provider::BillingError;
 use crate::import::ImportError;
 use crate::ssrf::SsrfError;
 use crate::tts::provider::TtsError;
@@ -88,6 +89,9 @@ pub enum AppError {
     /// The speech synthesis path failed.
     #[error("speech synthesis failed: {0}")]
     Tts(#[from] TtsError),
+    /// The billing path failed.
+    #[error("billing failed: {0}")]
+    Billing(#[from] BillingError),
     /// Token verification failed.
     #[error("authentication failed: {0}")]
     Auth(#[from] AuthError),
@@ -151,6 +155,20 @@ impl AppError {
                 | TtsError::Rejected
                 | TtsError::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
             },
+            Self::Billing(error) => match error {
+                BillingError::MalformedSignature
+                | BillingError::InvalidSignature
+                | BillingError::ExpiredTimestamp
+                | BillingError::MalformedEvent => StatusCode::BAD_REQUEST,
+                BillingError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                BillingError::InvalidResponse => StatusCode::BAD_GATEWAY,
+                BillingError::NoCustomer => StatusCode::NOT_FOUND,
+                BillingError::NotConfigured
+                | BillingError::PriceNotConfigured
+                | BillingError::RateLimited
+                | BillingError::Unavailable
+                | BillingError::Rejected => StatusCode::SERVICE_UNAVAILABLE,
+            },
             Self::AuthUnavailable | Self::ServiceUnavailable { .. } | Self::Database(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -178,6 +196,7 @@ impl AppError {
             Self::Ai(error) => error.code(),
             Self::Voice(error) => error.code(),
             Self::Tts(error) => error.code(),
+            Self::Billing(error) => error.code(),
             Self::Database(_) => "DATABASE_UNAVAILABLE",
             Self::ServiceUnavailable { .. } => "SERVICE_UNAVAILABLE",
             Self::Internal => "INTERNAL",
@@ -217,6 +236,7 @@ impl AppError {
             Self::Ai(error) => Some(error.to_string()),
             Self::Voice(error) => Some(error.to_string()),
             Self::Tts(error) => Some(error.to_string()),
+            Self::Billing(error) => Some(error.to_string()),
             Self::PayloadTooLarge { limit_bytes } => {
                 Some(format!("request body exceeds {limit_bytes} bytes"))
             }
@@ -475,6 +495,40 @@ mod tests {
         let (status, _) =
             body_of(AppError::Tts(TtsError::InputTooLarge { limit_bytes: 8 })).await?;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn billing_errors_map_to_typed_statuses() -> Result<(), Box<dyn Error>> {
+        use crate::billing::provider::BillingError;
+
+        let (status, body) = body_of(AppError::Billing(BillingError::Timeout)).await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(body.contains("BILLING_TIMEOUT"));
+
+        let (status, body) = body_of(AppError::Billing(BillingError::InvalidSignature)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("BILLING_WEBHOOK_INVALID_SIGNATURE"));
+        // The detail never echoes a signature, a key or a payload.
+        assert!(!body.contains("whsec"));
+        assert!(!body.contains("sk_"));
+
+        let (status, body) = body_of(AppError::Billing(BillingError::ExpiredTimestamp)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("BILLING_WEBHOOK_EXPIRED_TIMESTAMP"));
+
+        let (status, _) = body_of(AppError::Billing(BillingError::NoCustomer)).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, body) = body_of(AppError::Billing(BillingError::NotConfigured)).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("BILLING_NOT_CONFIGURED"));
+
+        let (status, _) = body_of(AppError::Billing(BillingError::PriceNotConfigured)).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let (status, _) = body_of(AppError::Billing(BillingError::InvalidResponse)).await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
         Ok(())
     }
 

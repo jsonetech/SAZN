@@ -7,11 +7,15 @@ use std::time::Duration;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::header::{self, HeaderName};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{body::Bytes, Json};
+use chrono::Utc;
 use sazn_core::num::MicroUsd;
-use sazn_proto::{LiveVoiceToken, TtsRequest, TtsSpeech, VoiceSessionRequest};
+use sazn_proto::{
+    CheckoutCreated, CheckoutRequest, LiveVoiceToken, PortalCreated, TtsRequest, TtsSpeech,
+    VoiceSessionRequest,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use tokio::sync::broadcast;
@@ -20,6 +24,9 @@ use uuid::Uuid;
 
 use crate::account::{self, DataExport, DeleteOutcome};
 use crate::auth::AuthUser;
+use crate::billing::provider::BillingError;
+use crate::billing::webhook::{self, BillingEvent, StripeEvent};
+use crate::billing::{self, store, PriceInterval};
 use crate::credits::{self, LedgerQueryError};
 use crate::error::AppError;
 use crate::import::{self, ImportError, ImportedRecipe};
@@ -61,6 +68,15 @@ pub struct UsageResponse {
     pub credits_held_micro_usd: u64,
     /// Integer limits for that plan.
     pub limits: PlanLimits,
+}
+
+/// Acknowledgement returned to Stripe for a webhook delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct WebhookAck {
+    /// The delivery was accepted.
+    pub received: bool,
+    /// The event id had already been applied, so nothing changed.
+    pub duplicate: bool,
 }
 
 /// Request body for safety evaluation.
@@ -491,6 +507,199 @@ pub async fn tts_speech(
         audio_base64: audio.audio_base64,
         mime_type: audio.mime_type,
         duration_s: audio.duration_s,
+    }))
+}
+
+/// Starts a Plus checkout for the authenticated account.
+///
+/// The price id comes from server configuration; the client only picks an
+/// interval. A plan that already has a subscription is refused: changes go
+/// through the billing portal.
+///
+/// # Errors
+///
+/// Returns `400` for an unknown interval, `403` when the plan already has a
+/// subscription, `404` when the account does not exist, `502` for a malformed
+/// provider answer, `503` when billing or Postgres is unavailable, and `504`
+/// when the provider times out.
+pub async fn billing_checkout(
+    State(state): State<Arc<AppState>>,
+    AuthUser { subject }: AuthUser,
+    payload: Result<Json<CheckoutRequest>, JsonRejection>,
+) -> Result<Json<CheckoutCreated>, AppError> {
+    let Json(request) = payload.map_err(|rejection| json_rejection(&rejection))?;
+    let interval = PriceInterval::parse(&request.interval).ok_or_else(|| AppError::BadRequest {
+        detail: "interval must be `monthly` or `yearly`".to_owned(),
+    })?;
+    let Some(billing) = state.billing.as_ref() else {
+        return Err(BillingError::NotConfigured.into());
+    };
+    let plan = load_plan(&state.db, &subject).await?;
+    match state.policy.check_subscription_purchase(plan) {
+        PolicyDecision::Allowed => {}
+        PolicyDecision::Denied(reason) => {
+            return Err(AppError::Forbidden {
+                code: reason.code,
+                detail: reason.detail,
+            })
+        }
+    }
+    let mut conn = state.db.acquire().await?;
+    let customer_id = if let Some(id) = store::customer_for_uid(&mut conn, &subject).await? {
+        id
+    } else {
+        let customer = billing.create_customer(&subject).await?;
+        if store::link_customer(&mut conn, &subject, &customer.id).await? {
+            customer.id
+        } else {
+            // A concurrent request linked first: use the stored customer.
+            store::customer_for_uid(&mut conn, &subject)
+                .await?
+                .unwrap_or(customer.id)
+        }
+    };
+    let session = billing
+        .create_checkout(&subject, &customer_id, interval)
+        .await?;
+    tracing::info!(
+        uid = %subject,
+        session_id = %session.id,
+        interval = interval.as_str(),
+        "billing checkout session created"
+    );
+    Ok(Json(CheckoutCreated {
+        session_id: session.id,
+        url: session.url,
+    }))
+}
+
+/// Opens the billing portal for the authenticated account.
+///
+/// # Errors
+///
+/// Returns `404` when the account has no Stripe customer yet, `502` for a
+/// malformed provider answer, `503` when billing or Postgres is unavailable,
+/// and `504` when the provider times out.
+pub async fn billing_portal(
+    State(state): State<Arc<AppState>>,
+    AuthUser { subject }: AuthUser,
+) -> Result<Json<PortalCreated>, AppError> {
+    let Some(billing) = state.billing.as_ref() else {
+        return Err(BillingError::NotConfigured.into());
+    };
+    let mut conn = state.db.acquire().await?;
+    let Some(customer_id) = store::customer_for_uid(&mut conn, &subject).await? else {
+        return Err(BillingError::NoCustomer.into());
+    };
+    let session = billing.create_portal(&customer_id).await?;
+    tracing::info!(uid = %subject, "billing portal session created");
+    Ok(Json(PortalCreated { url: session.url }))
+}
+
+/// Receives Stripe webhooks (BLUEPRINT §8.1 rule 4).
+///
+/// The request is authenticated by its signature, not by OIDC: Stripe signs
+/// the raw body with the endpoint secret. Verification happens before the
+/// body is parsed, every event id is recorded so a replay is a no-op, and the
+/// state change commits in the same transaction as that record. Amounts in
+/// the payload never decide a plan: entitlement is derived from the price id
+/// matched against server configuration.
+///
+/// # Errors
+///
+/// Returns `400` for a missing or invalid signature, an expired timestamp or
+/// a malformed event, `502` for a malformed provider answer, `503` when
+/// billing or Postgres is unavailable, and `504` when the provider times out.
+pub async fn stripe_webhook(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<WebhookAck>, AppError> {
+    let Some(billing) = state.billing.as_ref() else {
+        return Err(BillingError::NotConfigured.into());
+    };
+    let signature = headers
+        .get(webhook::SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .ok_or(BillingError::MalformedSignature)?;
+    billing.verify_webhook(signature, &body, Utc::now().timestamp())?;
+    let event: StripeEvent =
+        serde_json::from_slice(&body).map_err(|_| BillingError::MalformedEvent)?;
+    let parsed = webhook::parse_event(&event)?;
+    // Fast path for replays: a recorded event never reaches the provider.
+    // The authoritative check is the insert inside the transaction below.
+    let seen = {
+        let mut conn = state.db.acquire().await?;
+        store::event_seen(&mut conn, &event.id).await?
+    };
+    if seen {
+        return Ok(Json(WebhookAck {
+            received: true,
+            duplicate: true,
+        }));
+    }
+    // Provider read-back happens before the transaction: the payload alone
+    // never decides a plan.
+    let retrieved = match &parsed {
+        BillingEvent::CheckoutCompleted(checkout)
+            if checkout.mode.as_deref() == Some("subscription") =>
+        {
+            match checkout.subscription.as_deref() {
+                Some(id) => Some(billing.retrieve_subscription(id).await?),
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let mut tx = state.db.begin().await?;
+    if !store::record_event(&mut tx, &event.id, &event.event_type).await? {
+        tx.rollback().await?;
+        return Ok(Json(WebhookAck {
+            received: true,
+            duplicate: true,
+        }));
+    }
+    match parsed {
+        BillingEvent::CheckoutCompleted(checkout) => {
+            if checkout.mode.as_deref() == Some("subscription") {
+                if let (Some(uid), Some(customer)) = (
+                    checkout.client_reference_id.as_deref(),
+                    checkout.customer.as_deref(),
+                ) {
+                    if !store::link_customer(&mut tx, uid, customer).await? {
+                        tracing::warn!(
+                            customer_id = %customer,
+                            "checkout customer was not linked"
+                        );
+                    }
+                }
+                if let Some(subscription) = retrieved {
+                    billing::apply_subscription(&mut tx, &subscription, &billing.settings().prices)
+                        .await?;
+                }
+            } else {
+                tracing::info!(
+                    event_id = %event.id,
+                    "checkout completed for a non-subscription purchase"
+                );
+            }
+        }
+        BillingEvent::SubscriptionUpdated(subscription)
+        | BillingEvent::SubscriptionDeleted(subscription) => {
+            billing::apply_subscription(&mut tx, &subscription, &billing.settings().prices).await?;
+        }
+        BillingEvent::Ignored(event_type) => {
+            tracing::info!(
+                event_id = %event.id,
+                event_type = %event_type,
+                "billing event acknowledged without action"
+            );
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(WebhookAck {
+        received: true,
+        duplicate: false,
     }))
 }
 
