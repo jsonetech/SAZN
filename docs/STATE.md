@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R19 (completa, pendiente de commit) | Última verificación: 2026-12-20
+- Fase actual: entrega - PR y merge de `feat/sazn-rust-build` a main (R0-R20 completos) | Última verificación: 2026-12-20
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -26,7 +26,7 @@
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de R19; siguiente: R20 (cierres restantes: rexie bloqueado por red, E2E de navegador, decisiones de producto)
+  - PR y merge a main de la rama `feat/sazn-rust-build` (pedido del usuario 2026-12-20); pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
