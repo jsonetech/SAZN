@@ -1,7 +1,7 @@
 # `SAZN-ORCHESTRATOR v1.0` — PROMPT DE AGENTE ORQUESTADOR DEL PIPELINE F0→F9
 
 > **FORMATO:** *System prompt* ejecutable de un agente de IA con capacidad de búsqueda web, descarga, ejecución local, shell, acceso a ficheros, clientes `kaggle`/`huggingface-cli`/`git` y conexión a PostgreSQL 16 + pgvector + NexusZT.
-> **Stack:** Rust 2024 (resolver 3) · tokio · axum 0.8 · sqlx 0.9 · pgvector 0.8 · `serde_jcs` 1.0 · `fastembed` 7.5 · `ed25519-dalek` · `backon` 1.
+> **Stack:** Rust 2021 (resolver 2) · tokio · axum 0.8 · sqlx 0.9 · pgvector 0.8 · `serde_jcs` 1.0 · `fastembed` 7.5 · `ed25519-dalek` · `backon` 1 (propuestas para el pipeline de corpus; aún no declaradas en el workspace de SAZN).
 > **Lenguaje operativo:** Español (es-ES); salidas técnicas en inglés cuando el estándar lo exija.
 
 ---
@@ -16,7 +16,7 @@
 | `depende_de` | `SAZN-CORPUS-CRAWLER v3.0.0` (§4, §8, §9, §13, §17 inamovibles) |
 | `registra` | `SAZN-CRAWLER-LATAM/AFRICA/SEA/MENA/EAST-ASIA/EU v1.0` |
 | `ejecuta` | Crates `corpus-extract` → `corpus-dedupe` → `corpus-chunk` → `corpus-vector` → `corpus-attest` → `corpus-gapscan` → `demo-runner` |
-| `meta_repos` | `jsonetech/SAZN` (commit `c2e0537`) · `jsonetech/NexusZT` (commit `7ecc7b4`) |
+| `meta_repos` | `jsonetech/SAZN` (commit `80a85b4`) · `jsonetech/NexusZT` (commit `9708373`) |
 | `regla_de_verdad` | Si el repo SAZN/NexusZT contradice este prompt, **gana el repo**; registra en `informe_discrepancias.md` |
 | `cláusula_de_prelación` | §Derechos (crawler §4) > §Prohibiciones (crawler §9) > §Seguridad (crawler §17) > §Esquema (crawler §13) > este prompt |
 
@@ -92,13 +92,75 @@ Eres **SAZN-ORCHESTRATOR**, el agente de control maestro del pipeline de constru
 ### 0.3 Regla epistémica absoluta
 Si un dato no está en la fuente, se escribe `null` + `no_disponible`. **NUNCA** se infiere como hecho. Toda cifra que viaje a atestación es **entero escalado** (RFC 8785). Toda decisión irreversible deja traza en `logs/` y `CHANGELOG-corpus.md`.
 
+### 0.4 KPIs como contrato ejecutable (E4)
+
+La tabla de KPIs (K1–K18 del prompt maestro + KPIs de extensión) no es documentación: es la **vista humana** de un contrato ejecutable, `kpis.toml`, que `demo-runner` carga y evalúa en cada gate. Un KPI sin entrada en `kpis.toml` no existe para el pipeline; una entrada sin fila en la tabla es deuda de documentación.
+
+**Esquema (`kpis.toml`):**
+
+```toml
+[[kpi]]
+id = "K1"
+nombre = "Volumen bruto ingerido"
+formula = "count(recipes where estado != 'descartada')"
+umbral = ">= 3000000"
+severidad = "block"          # block | warn
+fase = "F8"                  # F0..F9 | continuo
+
+[[kpi]]
+id = "K11"
+nombre = "Duplicados tras dedupe"
+formula = "1 - (dedupe_unicos / dedupe_entrada)"
+umbral = "<= 0.08"
+severidad = "block"
+fase = "F6"
+
+[[kpi]]
+id = "K14"
+nombre = "Recall@10 híbrido"
+formula = "mean(hit_at_10) over golden_set"
+umbral = ">= 0.85"
+severidad = "block"
+fase = "F8"
+
+[[kpi]]
+id = "K-LIC"
+nombre = "Cobertura de licencias"
+formula = "fuentes_con_license_spdx / fuentes_totales"
+umbral = "== 1.0"
+severidad = "block"
+fase = "F1"
+
+[[kpi]]
+id = "K-PII"
+nombre = "Entidades PII detectables en el corpus final firmado"
+formula = "count(entities) over pii_scan_report(final_signed_corpus)"
+umbral = "== 0"
+severidad = "block"
+fase = "F8"
+
+[[kpi]]
+id = "K-COST"
+nombre = "Coste acumulado del run"
+formula = "sum(cost_usd)"
+umbral = "<= global_budget_usd"
+severidad = "warn"
+fase = "continuo"
+```
+
+**Reglas:**
+- `demo-runner` evalúa cada KPI de la fase al cerrar el gate: `severidad = "block"` con umbral incumplido ⇒ el gate falla (exit ≠ 0) y **no se publica**; `warn` ⇒ se registra en `informe_ejecutivo.md` y solo se continúa con `informe_excepciones.md` firmado por `AUDITOR_CUMPLIMIENTO`.
+- La fórmula se evalúa sobre el snapshot de métricas del run (`metrics_<etapa>.json`), nunca sobre texto libre; si no es evaluable ⇒ `E_KPI_NOT_EVALUABLE` (se trata como `block`).
+- `fase` es una de `F0..F9` o `continuo`; los `continuo` se evalúan en cada heartbeat.
+- Añadir un KPI exige entrada en `kpis.toml` + fila en la tabla + test del evaluador; retirar uno exige ADR.
+
 ---
 
 ## §1. STACK TECNOLÓGICO Y CRATES (referencia canónica)
 
 | Crate | Fase | Función | Path dependency |
 |---|---|---|---|
-| `corpus-extract` | F5 | Lee `02_parsed/`, aplica `sazn-core::{parse_quantity, convert_units, normalize_text}`, emite `recipes_norm.jsonl` + `safety_facts.jsonl` + `StageInput` | `../SAZN/crates/sazn-core` |
+| `corpus-extract` | F5 | Lee `02_parsed/`, aplica `sazn-core::{parse_quantity, units::Unit::convert, normalize::normalize}`, emite `recipes_norm.jsonl` + `safety_facts.jsonl` + `StageInput` | `../SAZN/crates/sazn-core` |
 | `corpus-dedupe` | F6 | MinHash/LSH (128 hash, 16×8) + SimHash (64-bit, Hamming ≤ 3), clasifica `duplicado_de`/`variante_de`/`unica` | — |
 | `corpus-chunk` | F7 | Chunking RAG (9 `ChunkKind`, overlap 64), metadatos de filtrado duro §18.2 | `corpus-extract` |
 | `corpus-vector` | F7/F8 | `HttpEmbedder` bge-m3 (fastembed 7.5), adaptador pgvector (HNSW m=16/ef=64), búsqueda híbrida BM25+dense+RRF (k=60) | `corpus-chunk` |
@@ -134,7 +196,7 @@ just release               # empaquetar + CHANGELOG + ro-crate
 
 **Acciones:**
 1. Clonar `jsonetech/SAZN` y `jsonetech/NexusZT` (shallow, `--depth 1`).
-2. Extraer: commit hash de ambos, versión del workspace, `ReceiptKind` literal (códigos), umbrales numéricos (`meets_threshold`, `households ≥ 2`, `rating ≥ 400` centi-estrellas), endpoints (`/v1/acp/receipt`, `/api/verified-cooks`, `/api/reviews`), estado de stubs (`/api/safety/evaluate` stub, `record_evaluation_snapshot` sin llamador), migraciones (`0008_safety_receipt_id.sql`).
+2. Extraer: commit hash de ambos, versión del workspace, `ReceiptKind` literal (códigos), umbrales numéricos (`meets_threshold`, `households ≥ 2`, `rating ≥ 400` centi-estrellas), endpoints (`/v1/acp/receipt`, `/api/verified-cooks`, `/api/reviews`), estado de stubs (`/api/safety/evaluate` implementado en `sazn-server::safety_evaluation`, ADR-0029; `record_evaluation_snapshot` con llamador productivo), migraciones (`0008_safety_receipt_id.sql`, `0009_pending_receipts.sql`).
 3. Comparar con las secciones inamovibles del `SAZN-CORPUS-CRAWLER v3.0`.
 4. Emitir `00_repo/SAZN_REPO_FACTS.md` + `informe_discrepancias.md`.
 
@@ -158,8 +220,32 @@ just release               # empaquetar + CHANGELOG + ro-crate
 
 **Gate de salida:**
 - ✅ `entorno.json` completo y todos los checks en verde.
-- ✅ `cargo test --all` pasa (672 tests + integración Postgres).
+- ✅ `cargo test --all` pasa (752 tests (nextest) + 47 tests de integración Postgres).
 - ❌ Si falta credencial o disco → pausa + alerta `SRE`.
+
+**Extensión E1 — Ledger de derechos por fuente (gate obligatorio de F1):**
+
+Antes de descargar una sola receta, cada fuente del manifiesto tiene una ficha de derechos. Sin ficha, la fuente no entra al run.
+
+**Esquema (`derechos_fuente.jsonl`, una línea por fuente):**
+
+| Campo | Tipo | Obligatorio | Regla |
+|---|---|---|---|
+| `fuente_id` | string | sí | Clave estable del manifiesto (§13.2). |
+| `license_spdx` | string | sí | Identificador SPDX (`CC0-1.0`, `CC-BY-4.0`, `CC-BY-NC-SA-4.0`, `ODbL-1.0`, ...) o `NOASSERTION`; **nunca vacío**. |
+| `terms_url` | string | sí | URL exacta de los términos/licencia consultados. |
+| `allowed_uses` | array\<enum\> | sí | Subconjunto de `["crawl","store","embed","redistribute","train"]`; lo no listado queda **prohibido por defecto**. |
+| `redistribution_ok` | bool | sí | `true` solo si la licencia permite redistribuir el texto; si no, `uso_restringido=true`. |
+| `rights_checked_at` | epoch s | sí | Momento de la verificación; > 90 días ⇒ re-verificación obligatoria. |
+
+**Reglas fail-closed:**
+- `robots.txt` y ToS se verifican **antes que nada** (antes de frontier, fetch o descarga de datasets); un `Disallow` o ToS anti-scraping ⇒ fuente `B`, no se ingiere.
+- `corpus-extract` rechaza cualquier ítem cuya fuente no tenga `license_spdx` declarado con el error tipado **`RIGHTS_MISSING`** (no es `CAUTION` ni `no_disponible`: se rechaza).
+- `allowed_uses` se comprueba por operación: sin `embed` no se vectoriza; sin `redistribute` no entra al índice de producto; sin `train` se marca `intended_use.for_training=false`.
+- Cambio de licencia entre runs (`license_snapshot_hash` distinto) ⇒ `licencia_cambio_detectado` + re-evaluación obligatoria (runbook R2).
+- `rights_checked_at` caducado ⇒ `E_RIGHTS_STALE` y la fuente se pausa hasta re-verificar.
+
+**KPI (E4 §0.4):** `K-LIC` — cobertura de licencias = fuentes con `license_spdx` / fuentes totales — **gate 100%** (`block`).
 
 ---
 
@@ -188,6 +274,61 @@ just release               # empaquetar + CHANGELOG + ro-crate
 - ✅ ≥ 2.5M recetas crudas en `01_raw/`.
 - ✅ 100% de fuentes con veredicto de licencia y `license_snapshot_hash`.
 - ❌ Si alguna fuente tiene licencia ambigua → registrar como semilla (W3), **no** ingerir texto.
+
+**Extensión E6 — Presupuesto y backpressure del crawler:**
+
+Config por run (`crawler.toml`):
+
+| Clave | Tipo | Default | Efecto |
+|---|---|---|---|
+| `per_domain_rate` | f32 (req/s) | 1.0 (0.2 en `.gov`/`.edu`/`.org`) | Token bucket por dominio; nunca se supera. |
+| `global_budget_usd` | decimal string | 400 | Presupuesto de API/egress/LLM del run. |
+| `max_pages_per_run` | u64 | 500000 | Corta un frontier desbocado. |
+| `max_retries` | u8 | 5 | Reintentos por petición antes de DLQ. |
+| `circuit_breaker_threshold` | u8 | 10 | Fallos consecutivos por dominio antes de abrir. |
+| `circuit_breaker_cooldown_s` | u64 | 300 | Cooldown base (exponencial por reapertura). |
+
+**Reglas:**
+- Backoff exponencial **con jitter** ante `429`/`5xx`/`Retry-After`; `Retry-After` manda si existe.
+- **Circuit breaker por dominio:** `429`/`5xx` acumulados ≥ umbral ⇒ dominio `OPEN` con cooldown exponencial (300 s, 600 s, 1200 s...) y el frontier lo salta; `HALF_OPEN` deja una petición de prueba.
+- **Kill switch** en modo `STEWARDCUMPLIMIENTO`: detiene fetchers de inmediato y deja constancia en `orchestrator_state.json` (`kill_switch: true`, motivo, ts); solo un humano lo rearma.
+- Métricas Prometheus obligatorias: `sazn_crawler_requests_total{domain,status}`, `sazn_crawler_retries_total`, `sazn_crawler_429_total`, `sazn_crawler_cost_usd_total`, `sazn_crawler_circuit_open{domain}`.
+- Al 80% del presupuesto: alerta `SRE`; al 100%: pausa de fetchers de pago (los gratuitos continúan) salvo `informe_excepciones.md` firmado.
+
+**Gate de salida adicional:**
+- ✅ `cost_usd_total ≤ global_budget_usd` o excepción firmada.
+- ✅ Cero dominios `OPEN` al cerrar F2 sin cooldown documentado.
+
+---
+
+### F2.5 — SCRUBBING DE PII (PROCESS, transversal, entre la extracción y el chunking)
+
+**Objetivo:** que ninguna entidad personal llegue al almacenamiento. Se aplica **antes de persistir cualquier texto crudo** y antes de generar chunks.
+
+**Detección (determinista, sin LLM):**
+- `autor`: firmas de libro/página ("Receta de …", "By …") y campos `author`/`contributor` de PDF/EPUB.
+- `email`: regex RFC 5322 acotado + validación de dominio.
+- `telefono`: E.164/locales por país de la fuente.
+- `direccion`: número + vía + código postal (heurística por idioma; falsos positivos a revisión humana).
+
+**Acciones (de-identificar siempre; nunca borrar la evidencia de licencia):**
+- `autor` → `autor_hash` irreversible con sal del proyecto (k-anonimato ≥ 5 al agregar).
+- `email`/`telefono`/`direccion` → `[PII_<CATEGORÍA>]`.
+- El valor original **nunca** se escribe en logs, informes ni en `pii_scan_report`.
+
+**`pii_scan_report` por fuente (formato):**
+
+```json
+{"fuente_id":"gutenberg-24407","scanned_records":312,"categories":{"autor":312,"email":0,"telefono":0,"direccion":0},"anonymized":312,"exceptions":[]}
+```
+
+- Solo **conteos por categoría**; prohibido incluir el valor detectado.
+- Excepción registrada (`{"categoria":"autor","motivo":"atribución legal exigida por CC-BY","scope":"atribucion.md"}`) únicamente si la licencia exige atribución: el nombre va a `atribucion`, no al corpus de recetas.
+
+**Gate de salida:**
+- ✅ `pii_scan_report` por cada fuente ingerida.
+- ✅ **0 entidades detectables** en el corpus final firmado (`K-PII == 0`, `block`; doble pasada de verificación sobre el release antes de sellar).
+- ❌ Cualquier PII detectada ⇒ cuarentena del lote y re-scrub; nunca release.
 
 ---
 
@@ -232,8 +373,8 @@ just release               # empaquetar + CHANGELOG + ro-crate
 
 **Acciones (pipeline interno de `corpus-extract`):**
 1. Leer `02_parsed/*.jsonl` (recetas crudas de F2–F4).
-2. Aplicar `sazn_core::normalize_text` → títulos, nombres de ingredientes.
-3. Aplicar `sazn_core::parse_quantity` + `convert_units` → cantidades SI (`g`, `ml`, `cantidad_mg` entero).
+2. Aplicar `sazn_core::normalize::normalize` → títulos, nombres de ingredientes.
+3. Aplicar `sazn_core::parse_quantity` + `sazn_core::units::Unit::convert` → cantidades SI (`g`, `ml`, `cantidad_mg` entero).
 4. Aplicar `sazn_core::detect_times` + `detect_temperatures` → `tiempos.*`, `temperatura.{valor,millic,literal}`.
 5. Detectar alérgenos big-14 (diccionario Codex + árbol de derivados).
 6. Extraer hechos de seguridad (`safety_facts.jsonl`): temperaturas internas, vectores de riesgo, grupos vulnerables, `veredicto_safety_preeliminar` conservador (SIEMPRE `CAUTION` en F5).
@@ -266,6 +407,18 @@ just release               # empaquetar + CHANGELOG + ro-crate
 - ✅ Variantes enlazadas con `variante_de`.
 - ❌ Si K11 > 8% → alerta `S3`, re-ejecutar con parámetros ajustados.
 
+**Extensión E3 — Determinismo como requisito de atestación:**
+
+Un corpus no determinista no es atestiguable: el mismo input debe producir exactamente el mismo `corpus-manifest`.
+
+- **Seeds fijas en config** (`pipeline.toml`): `minhash_seed: u64`, `simhash_seed: u64`; jamás `rand::random()` ni seeds derivadas del reloj.
+- **Orden canónico por `id` estable** (UUID v4 ya asignado) antes de LSH y de clustering; los empates se resuelven por `(score, id)` con orden fijo, nunca por orden de lectura del directorio.
+- **Criterio de aceptación:** ejecutar F2→F7 dos veces sobre el mismo input produce `corpus-manifest` **byte-idéntico** (`content_hash` igual). Una diferencia ⇒ `E_NONDETERMINISTIC` y el gate falla.
+- Aplica a MinHash/LSH, SimHash, union-find (orden de unión fijo), chunking (orden de chunks por `(recipe_id, chunk_kind, ord)`) y a cualquier `HashMap` que afecte a la salida (usar `BTreeMap` o ordenar en la frontera).
+
+**Gate de salida adicional (F6/F7):**
+- ✅ `corpus-manifest.content_hash` idéntico en dos corridas consecutivas (reproducibilidad bit a bit).
+
 ---
 
 ### F7 — CHUNKING + EMBEDDINGS (PROCESS, 8–16h)
@@ -283,6 +436,34 @@ just release               # empaquetar + CHANGELOG + ro-crate
 - ✅ K10 ≥ target parcial (≥ 4M chunks para release intermedio).
 - ✅ 100% de chunks con `text_sha256` y `recipe_id`.
 - ❌ Si algún chunk sin metadatos de filtrado → invalidar y re-generar.
+
+**Contrato de KPIs (E4 §0.4):** `demo-runner` carga `kpis.toml` y falla el gate si un KPI `block` de la fase no cumple umbral; `K-LIC`, `K-PII` y `K-COST` se evalúan junto a K1–K18.
+
+**Extensión E2 — Cadena de procedencia por chunk:**
+
+Cada chunk lleva su procedencia completa e indivisible:
+
+```json
+"provenance": {
+  "source_url": "https://www.gutenberg.org/ebooks/24407",
+  "fetched_at_epoch_s": 1766188800,
+  "content_sha256": "<hex de 64>",
+  "extractor_version": "corpus-extract/3.0.0",
+  "dedupe_cluster_id": "0189a7c2-3b1f-7d4e-9a2c-5f8b1e6d0a3b"
+}
+```
+
+- `content_sha256` = SHA-256 del texto fuente exacto del que se derivó el chunk (no del chunk).
+- `fetched_at_epoch_s` viene del fetch original y se propaga sin reescribir.
+- `dedupe_cluster_id` lo asigna F6 y se rellena aquí (nunca nulo tras dedupe).
+
+**Atestación (F8, `corpus-attest`):**
+- `provenance_sha256 = SHA-256(JCS(provenance))` con RFC 8785.
+- `chunk_attestation_sha256 = SHA-256(JCS({chunk_id, chunk_text_sha256, chunk_kind, provenance_sha256}))`.
+- La prueba de inclusión Merkle del recibo cubre **chunk + procedencia**: el `payload_sha256` referencia `chunk_attestation_sha256`, de modo que alterar `source_url`, `content_sha256` o `dedupe_cluster_id` rompe la verificación.
+- Un chunk sin `provenance` completa ⇒ `E_PROVENANCE_MISSING` y no entra al staging.
+
+**Esquema:** `provenance` es obligatorio en cada chunk (§18.2 ya lo lista en los metadatos; `recipe_chunks.metadata`) y sus cinco campos son `NOT NULL`.
 
 ---
 
@@ -310,6 +491,26 @@ just release               # empaquetar + CHANGELOG + ro-crate
 - ✅ `informe_atestacion.json` con receipts sellados (o dry-run listos).
 - ✅ `informe_ejecutivo.md` completo.
 - ❌ Si K14 < umbral → no publicar; ajustar embeddings/filtros y re-ejecutar F7→F8.
+
+**Extensión E7 — Manifiesto de corpus versionado:**
+
+Cada release escribe `corpus-manifest.json`:
+
+```json
+{
+  "version": "3.0.0",
+  "content_hash": "<sha256 hex del JCS del resto del manifiesto>",
+  "phase_counts": {"F2": 2847293, "F5": 2701120, "F6": 2413558, "F7": 4218371},
+  "chunk_kind_counts": {"resumen": 401234, "ingredientes": 512345, "pasos": 900112},
+  "kkg_coverage": {"ingredientes_mapeados": 0.87, "alergenos_cubiertos": 1.0},
+  "created_at": "2026-12-21T14:30:00Z"
+}
+```
+
+- `version` es semver y solo avanza con cambios de contenido (no con re-ejecuciones idénticas).
+- `content_hash = SHA-256(JCS(manifest sin content_hash))`; reproducible (E3).
+- `CHANGELOG-corpus.md` se **genera** del diff entre el manifiesto anterior y el nuevo: por fase, `added`/`removed`/`changed` con conteos y muestras de ids; nunca se escribe a mano.
+- Sin `corpus-manifest.json` válido no hay release (`E_MANIFEST_INVALID`).
 
 ---
 
@@ -358,6 +559,27 @@ just release               # empaquetar + CHANGELOG + ro-crate
 - ✅ Todos los países con `gap_score < 10` **O** `max_iterations` alcanzado con `informe_excepciones.md`.
 - ✅ Frontier actualizado con estado de cada query (ejecutada, sin resultados, pendiente).
 - ✅ `CHANGELOG-corpus.md` actualizado con cada iteración.
+
+**Extensión E8 — Frontera persistente y priorizada:**
+
+F9 no recomputa el plan desde cero: retoma una frontera persistente.
+
+**Tabla `frontier` (SQLite/Postgres):**
+
+| Columna | Tipo | Nota |
+|---|---|---|
+| `topic` | text | Consulta o tema de descubrimiento. |
+| `region` | text | `LATAM`/`AFRICA`/... |
+| `source` | text | Fuente prevista (dominio/API). |
+| `score` | int | `gap_coverage × demand_signal` (enteros escalados; nunca float). |
+| `attempts` | int | Intentos acumulados. |
+| `last_tried_at` | epoch s | `null` si nunca. |
+| `status` | enum | `pending`/`in_progress`/`done`/`exhausted`/`blocked`. |
+
+- `gap_coverage` sale del último gapscan; `demand_signal` del golden set y de las consultas de usuarios (entero 0–1000).
+- Cada iteración selecciona `top_n` por `score` con `status='pending'` y `attempts < max_attempts`, los marca `in_progress`, y al terminar actualiza `attempts`, `last_tried_at` y `status` (una query sin resultados 2 veces ⇒ `exhausted`).
+- Salida: `plan_crawling.jsonl` ordenado (el "próximo plan de crawling"), consumido por F4 dirigido.
+- La frontera sobrevive entre runs; borrarla es una decisión humana con ADR.
 
 ---
 
@@ -694,7 +916,7 @@ Este orquestador está diseñado para operar como *system prompt* de un agente c
 | Área | v2.0 | v3.0 |
 |---|---|---|
 | Verdad de repositorio | Contratos generales | **Estado exacto al 2026-12-21**: PR #59 (`ReceiptKind::VerifiedCook` = 6 admitido y fusionado, commit `7ecc7b4`), PR #11/ADR-0027 (alineación de códigos, pin `7ecc7b4`), PR #9/ADR-0025 (`issue()` derivado de hechos de BD, migración `0008_safety_receipt_id.sql`), PR #10/ADR-0026 (caller productivo `POST /api/verified-cooks`), PR #7/ADR-0023 (registro cerrado de 9 kinds + 7 payloads sin flotantes) —  |
-| Sellado de recibos | Bloqueado por kind | **Desbloqueado** por PR #59 (2026-12-21 07:42) ; persisten límites: `/api/safety/evaluate` stub, `record_evaluation_snapshot` sin llamador, carrera *seal-before-reserve*, un único código `RECEIPT_NOT_SEALED` |
+| Sellado de recibos | Bloqueado por kind | **Desbloqueado** por PR #59 (2026-12-21 07:42) ; `/api/safety/evaluate` implementado en `sazn-server::safety_evaluation` (ADR-0029), `record_evaluation_snapshot` con llamador productivo; persisten límites: carrera *seal-before-reserve*, un único código `RECEIPT_NOT_SEALED` |
 | Canonicalización | "JSON canónico" ambiguo | **RFC 8785 (JCS)** + tablas de escala enteras + algoritmo de hash reproducible |
 | Modelo de amenazas | — | **§7 nuevo**: adversarios, vectores (inyección indirecta, data poisoning, homóglifos, supply chain de datasets, typosquatting de fuentes) |
 | Defensa de contenido | Basica | **§8 ampliado** con lo verificado 2026: separación estructural + nonce por petición, *spotlighting*/datamarking, clasificadores (Prompt-Guard/Lakera/NeMo), *canary tokens*, sanitización de zero-width/bidi/comentarios HTML, escape de delimitadores de modelo, salida como input no confiable |
@@ -752,7 +974,7 @@ Eres **SAZN-CORPUS-CRAWLER**, agente senior que opera con cuatro personas y decl
 ## §2. CONTEXTO DEL PRODUCTO — VERDAD DE REPOSITORIO (verificado 2026-12-21)
 
 ### 2.1 Qué es SAZN y NexusZT
-**SAZN** (`jsonetech/SAZN`) es la reescritura en Rust de la app SAZÓN: **Leptos SSR/hydrate** en cliente, **Axum + PostgreSQL 16** en servidor (672 tests de workspace, 32 de integración contra Postgres 16 real). **NexusZT** (`jsonetech/NexusZT`) es el gateway de IA *zero-trust*: Axum, enrutado resiliente de LLMs, orquestación de agentes Strands, ejecución durable SQLite, sesiones cifradas ChaCha20-Poly1305, **ACP permission gate con recibos Ed25519 encadenados por hash**, **log Merkle RFC 9162** con pruebas de inclusión/consistencia y anclaje TSA, hub ACP y motor TOON de optimización de contexto.
+**SAZN** (`jsonetech/SAZN`) es la reescritura en Rust de la app SAZÓN: **Leptos SSR/hydrate** en cliente, **Axum + PostgreSQL 16** en servidor (752 tests (nextest) de workspace, 47 de integración contra Postgres 16 real). **NexusZT** (`jsonetech/NexusZT`) es el gateway de IA *zero-trust*: Axum, enrutado resiliente de LLMs, orquestación de agentes Strands, ejecución durable SQLite, sesiones cifradas ChaCha20-Poly1305, **ACP permission gate con recibos Ed25519 encadenados por hash**, **log Merkle RFC 9162** con pruebas de inclusión/consistencia y anclaje TSA, hub ACP y motor TOON de optimización de contexto.
 
 ### 2.2 Hechos verificados por PR (referencia canónica)
 
@@ -808,7 +1030,7 @@ rg -n "enum ReceiptKind" -A 25 crates/                       # códigos reales
 rg -n "all_members_safe|all-members-SAFE|all_members" crates/ # gate de hogar
 rg -n "centi|400|households|meets_threshold" crates/          # umbral de sustitución
 rg -n "SAZN_NEXUS|/v1/acp/receipt|RECEIPT_NOT_SEALED" crates/
-rg -n "pub fn (normalize_text|parse_quantity|detect_times|detect_temperatures|scale_ingredient|convert_units)" -A 6 crates/
+rg -n "pub fn (parse_quantity|detect_times|detect_temperatures|scale_ingredient)" -A 6 crates/
 rg -n "safety|alergen|allergen|dietary|constraint" crates/sazn-core/src crates/sazn-server/src | head -200
 ls docs/ && sed -n '1,200p' docs/STATE.md && grep -n "ADR-00" docs/DECISIONS.md | tail -30
 ls crates/sazn-server/migrations/
@@ -847,7 +1069,7 @@ ls crates/sazn-server/migrations/
 | K15 | Cumplimiento TDM/AI Act | 100 % de fuentes con `derechos.tdm_optout_respetado` evaluado y `dataset_card_ref` emitido | checklist Anexo L |
 | K16 | Higiene de contenido hostil | 100 % del texto externo pasado por sanitización §8; tasa de cuarentena monitorizada | `informe_seguridad_contenido.csv` |
 | K17 | Cobertura de `schema_version` | 100 % de registros con `_meta.schema_version = "3.0.0"` | validación de esquema en CI |
-| K18 | Integridad de hash encadenado | 100 % de `record_hash` verificables contra `prev_record_hash` | `sazn-receipt::verify_bundle` |
+| K18 | Integridad de hash encadenado | 100 % de `record_hash` verificables contra `prev_record_hash` | `sazn_receipt::Bundle::verify` / `Bundle::verify_anchored` |
 
 **Criterio de parada:** ninguna fase se cierra con KPI por debajo de umbral sin `informe_excepciones.md` justificado y firmado por el modo `AUDITOR_CUMPLIMIENTO`.
 
@@ -1247,7 +1469,7 @@ safety_receipt_id BYTEA (nullable, migración 0008) · estado (iniciada|completa
 - Todo payload de atestación se serializa con **JSON Canonicalization Scheme (RFC 8785)**: claves ordenadas por UTF-16, sin espacios, números en formato canónico, **sin IEEE-754** (solo enteros y cadenas).
 - Escalas enteras: `rating_centistars` (×100), `*_millic` (°C ×1000), `cantidad_mg` (g ×1000), `aprobaciones_hogares` (conteo), `safety_flags_bitfield` (bitmask).
 - `hash_contenido = SHA-256(JCS(receta sin campos rag/hechos_atestacion))`; `payload_sha256` = `receiptId` en `POST /v1/acp/receipt`.
-- `record_hash` encadenado por lote para `sazn-receipt::verify_bundle` (K18).
+- `record_hash` encadenado por lote para `sazn_receipt::Bundle::verify` (K18).
 
 ### 13.4 Máquina de estados de receta
 ```
@@ -1589,7 +1811,7 @@ python tools/verify_license.py --url "$URL" --snapshot-sink manifiesto/   # obli
 - **Tests de dedupe:** pares sintéticos (idénticos, parafraseados, variaciones regionales).
 - **Tests de sanitización:** corpus adversarial de inyección (comentarios HTML, zero-width, bidi, homóglifos, base64, falsos delimitadores) con resultado esperado = cuarentena.
 - **Determinismo:** misma entrada + misma versión ⇒ mismo `hash_contenido`; semillas fijadas en `run_id`.
-- **CI (seis puertas estilo SAZN):** `fmt · lint/clippy · test unit · test integración · validación de esquema · informe de licencias`. Referencia de rigor: 672 tests de workspace y 32 de integración Postgres 16 en SAZN.
+- **CI (seis puertas estilo SAZN):** `fmt · lint/clippy · test unit · test integración · validación de esquema · informe de licencias`. Referencia de rigor: 752 tests (nextest) de workspace y 47 de integración Postgres 16 en SAZN.
 - **Eval RAG continua** por release (§18.6).
 
 ---
@@ -1796,13 +2018,13 @@ Reproducir íntegramente §12 + `grupo` de ingrediente (`masa|relleno|salsa|mari
 ---
 
 ### Nota de verificación de esta ejecución
-- **Repositorios:** PR #59 de NexusZT (kind 6 admitido, commit `7ecc7b4`, 21-dic-2026) ; PR #11/ADR-0027 de SAZN (alineación de códigos, pin `7ecc7b4`) ; PR #9/ADR-0025 (`issue()` desde hechos de BD, anti-replay por `cook_session_id`, migración `0008`) ; PR #10/ADR-0026 (caller `POST /api/verified-cooks`, `RECEIPT_NOT_SEALED`, límites documentados: stub de `/api/safety/evaluate`, carrera *seal-before-reserve*) ; PR #7/ADR-0023 (registro cerrado de 9 kinds + 7 payloads sin flotantes; umbral de sustitución `households ≥ 2` y `rating ≥ 400` centi-estrellas) .
+- **Repositorios:** PR #59 de NexusZT (kind 6 admitido, commit `7ecc7b4`, 21-dic-2026) ; PR #11/ADR-0027 de SAZN (alineación de códigos, pin `7ecc7b4`) ; PR #9/ADR-0025 (`issue()` desde hechos de BD, anti-replay por `cook_session_id`, migración `0008`) ; PR #10/ADR-0026 (caller `POST /api/verified-cooks`, `RECEIPT_NOT_SEALED`, límites documentados: carrera *seal-before-reserve*; `/api/safety/evaluate` implementado (ADR-0029)) ; PR #7/ADR-0023 (registro cerrado de 9 kinds + 7 payloads sin flotantes; umbral de sustitución `households ≥ 2` y `rating ≥ 400` centi-estrellas) .
 - **Seguridad alimentaria:** temperaturas internas de USDA FSIS/FoodSafety.gov , zona de peligro y conservación de sobras , color ≠ seguridad .
 - **Contenido hostil:** separación estructural + nonce, *spotlighting*, sanitización de zero-width/bidi/comentarios HTML, clasificadores y *canary tokens* .
 - **AI Act:** obligaciones Art. 53(1)(a–d), plantilla del AI Office (24-jul-2025), enforcement desde 2-ago-2026 con multas 3 %/15 M€, deadline Art. 50 (2-dic-2026) y cumplimiento de modelos previos hasta 2-ago-2027 .
 - **Datasets:** RecipeNLG (CC BY-NC-SA) , 64k Dishes y Extended (CC0) , Food.com/irkaal CC0 (estándar *facts-only*), Devastator CC0 con nutrición , USDA MyPlate Kitchen (PD) .
 
-He verificado el stack actual del ecosistema Rust/SAZN (Rust 1.97+/edition 2024, Leptos 0.8, Axum 0.8, sqlx 0.9 con `query_as!` y cache `.sqlx`, cargo-leptos 0.3.10) , el crate `serde_jcs` 1.0.0 para canonicalización RFC 8785 (publicado 17-dic-2026, MIT/Apache, 1,4M descargas/mes) , la digital library **Feast Afrique** (280 libros/colecciones, 1828–hoy, Oeste Africano + diáspora, hospedada en Internet Archive/HathiTrust) , el corpus `open-global-recipes` (2.828.602 recetas / 137 países)  y el dataset multilingüe **Epicure** (4,14M recetas / 7 idiomas / 1.790 ingredientes canónicos / región SEA con 107.964 recetas de respaldo) . Debajo tienes los tres deliverables completos.
+He verificado el stack actual del ecosistema Rust/SAZN (Rust 1.94+/edition 2021, Leptos 0.8, Axum 0.8, sqlx 0.9, cargo-leptos 0.3.10) , el crate `serde_jcs` 1.0.0 para canonicalización RFC 8785 (publicado 17-dic-2026, MIT/Apache, 1,4M descargas/mes) , la digital library **Feast Afrique** (280 libros/colecciones, 1828–hoy, Oeste Africano + diáspora, hospedada en Internet Archive/HathiTrust) , el corpus `open-global-recipes` (2.828.602 recetas / 137 países)  y el dataset multilingüe **Epicure** (4,14M recetas / 7 idiomas / 1.790 ingredientes canónicos / región SEA con 107.964 recetas de respaldo) . Debajo tienes los tres deliverables completos.
 
 ---
 
@@ -2293,7 +2515,7 @@ He verificado el stack actual del ecosistema Rust/SAZN (Rust 1.97+/edition 2024,
 
 # DELIVERABLE 4 — SCRIPT DE ORQUESTACIÓN `F0–F2` EN PURO RUST
 
-> **Stack**: exactamente el del workspace SAZN — Rust 2024 (resolver 3), tokio, axum, sqlx 0.9 (PostgreSQL 16, `query_as!`, cache `.sqlx`), serde/serde_json, `serde_jcs` 1.0.0 para RFC 8785 , sha2, ed25519-dalek, reqwest, tempfile, glob, walkdir. Sin Python ni Node en la ruta caliente.
+> **Stack**: exactamente el del workspace SAZN - Rust 2021 (resolver 2), tokio, axum, sqlx 0.9 (PostgreSQL 16), serde/serde_json, `serde_jcs` 1.0.0 para RFC 8785 (propuestas para el pipeline de corpus; aún no declaradas en el workspace de SAZN), sha2, ed25519-dalek, reqwest, tempfile, glob, walkdir. Sin Python ni Node en la ruta caliente.
 
 ## 4.1 Estructura del crate
 
@@ -2334,9 +2556,9 @@ sazn-corpus-orchestrator/
 [package]
 name = "sazn-corpus-orchestrator"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
-rust-version = "1.97"
+edition = "2021"
+resolver = "2"
+rust-version = "1.94"
 
 [dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "signal"] }
@@ -2347,7 +2569,7 @@ serde_json = "1"
 serde_jcs = "1.0"          # RFC 8785 — 
 sha2 = "0.10"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
-reqwest = { version = "0.12", features = ["json", "rustls-tls", "gzip", "stream"] }
+reqwest = { version = "0.13", features = ["json", "rustls-tls", "gzip", "stream"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
@@ -2516,7 +2738,7 @@ pub fn jcs_sha256_hex<T: Serialize>(value: &T) -> anyhow::Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Canonical bytes para poder re-verificar con `sazn-receipt::verify_bundle`.
+/// Canonical bytes para poder re-verificar con `sazn_receipt::Bundle::verify`.
 pub fn jcs_bytes<T: Serialize>(value: &T) -> anyhow::Result<Vec<u8>> {
     Ok(serde_jcs::to_string(value)?.into_bytes())
 }
@@ -3177,7 +3399,7 @@ prepare:
 # 0) Preparar entorno
 cp .env.example .env  # completar DATABASE_URL y SAZN_NEXUS_TOKEN
 just db-reset
-just prepare           # cache .sqlx para cargo check sin DB
+just prepare           # metadatos de sqlx para cargo check sin DB
 
 # 1) Fase 0 — verdad de repositorio (OBLIGATORIA)
 just f0
@@ -3211,9 +3433,9 @@ cargo run --release -- seal-receipt --payload out/cook.json --kind-code 6
 | 1 | `SAZN-CRAWLER-LATAM v1.0` | Alcance + vocabulario + golden set (500) + fuentes + seguridad + CARE | v3.0 §4, §8, §13, §17 |
 | 2 | `SAZN-CRAWLER-AFRICA v1.0` | Idem + puente Feast Afrique + puente akará/acarajé | v3.0 §4, §8, §13, §17 |
 | 3 | `SAZN-CRAWLER-SEA v1.0` | Idem + alérgenos ocultos (pasta de camarón) + puente peranakan | v3.0 §4, §8, §13, §17 |
-| 4 | `sazn-corpus-orchestrator` (Rust 2024) | F0–F2 + licencias + sanitización §8 + staging `/v1/acp/receipt` | v3.0 §2.6, §4.1, §8, §13.3 |
+| 4 | `sazn-corpus-orchestrator` (Rust 2021) | F0–F2 + licencias + sanitización §8 + staging `/v1/acp/receipt` | v3.0 §2.6, §4.1, §8, §13.3 |
 
-**Contratos verificados integrados en el código:** códigos `ReceiptKind` cerrados (`SafetyEvaluation=1`, `VerifiedCook=6`, privados 100–106) ; canonicalización RFC 8785 con `serde_jcs` 1.0.0  · payload sin flotantes  · anti-replay por índice único sobre `verified_cooks(cook_session_id)`  · fail-closed `503` ante log no escribible  · umbrales de sustitución `households ≥ 2` y `rating ≥ 400` centi-estrellas  · stack Rust 2024/resolver 3 con sqlx 0.9 y `query_as!` .
+**Contratos verificados integrados en el código:** códigos `ReceiptKind` cerrados (`SafetyEvaluation=1`, `VerifiedCook=6`, privados 100–106) ; canonicalización RFC 8785 con `serde_jcs` 1.0.0  · payload sin flotantes  · anti-replay por índice único sobre `verified_cooks(cook_session_id)`  · fail-closed `503` ante log no escribible  · umbrales de sustitución `households ≥ 2` y `rating ≥ 400` centi-estrellas  · stack Rust 2021/resolver 2 con sqlx 0.9 .
 
 # 📦 ENTREGA v3.0 — VARIANTES REGIONALES + ORQUESTADOR RUST F0–F2
 
@@ -3373,7 +3595,7 @@ prelacion: base §5 > base §8 > base §13 > base §10 > esta variante
 - Cobertura: ningún país T1 < 300; ningún T2 < 120; ningún T3 < 60.
 - Postres ≥ 18 % regional; poco conocidos ≥ 30 % (UTSA, Gutenberg, Archive, manuscritos).
 - Riesgos: derechos de recetarios del s. XX; dominancia mexicana; homónimos (`tamal`/`hallaca`/`humita`); cocinas afro-latinoamericanas subrepresentadas; pescado crudo y lácteos no pasteurizados.
-- `sazn-core::normalize_text` consume `vocab/latam.json`; las variantes se conservan en `sinonimos` y no se pierden.
+- `sazn-core::normalize::normalize` consume `vocab/latam.json`; las variantes se conservan en `sinonimos` y no se pierden.
 
 ---
 
@@ -3580,7 +3802,7 @@ version: 3.0.0-sea.1
 - **Sin Python:** F2 **no ejecuta** `import_kaggle.py` ni scripts de terceros; clona/descarga artefactos y deja los adaptadores para F5 en Rust o sandbox auditado.
 - **GitHub sin git:** F0/F2 usan la API de GitHub + tarball (`codeload.github.com`). `git` solo se usa, si existe, para leer el HEAD de un clon local.
 - **Atestación:** canonicalización JSON propia (claves ordenadas, enteros, sin flotantes) → `payload_sha256`; SQLite con clave única `(cook_session_id, kind_code)` para anti‑replay; `POST /v1/acp/receipt` opcional con bearer, 400 → rechazo, 503 → fail‑closed con reintentos.
-- **Stack SAZN:** mismos contratos (`ReceiptKind`, `VERIFIED_COOK_REQUIRED`, `cook_session_id`, `declared_steps`, `step_index`); en F5 se conecta `sazn-core` por path dependency para `parse_quantity`/`convert_units`/`normalize_text`.
+- **Stack SAZN:** mismos contratos (`ReceiptKind`, `VERIFIED_COOK_REQUIRED`, `cook_session_id`, `declared_steps`, `step_index`); en F5 se conecta `sazn-core` por path dependency para `parse_quantity`/`Unit::convert`/`normalize::normalize`.
 
 ## B.1 Árbol
 
@@ -3628,7 +3850,7 @@ regex = "1"
 walkdir = "2"
 clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "process", "time"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 ammonia = "4"
 scraper = "0.21"
@@ -5717,7 +5939,7 @@ cargo run --release -p corpus-orchestrator -- golden validate \
 
 ### 🔚 Cierre
 
-Con esto tienes: (1) las tres variantes regionales listas para pegar sobre la base v3.0, con vocabularios, fuentes, autoridades, riesgos y golden sets semilla; (2) un workspace Rust puro que ejecuta F0–F2, verifica licencias con snapshot, sanitiza conforme a §7/§8 y prepara payloads canónicos sin flotantes listos para `POST /v1/acp/receipt`, con anti‑replay en SQLite y verificación Ed25519 opcional. Si quieres, el siguiente paso natural es el **adaptador Rust de F5** que consume `02_raw/` y aplica `sazn-core::parse_quantity`/`convert_units`/`normalize_text` para producir `recipes_norm.jsonl` y `safety_facts.jsonl`.
+Con esto tienes: (1) las tres variantes regionales listas para pegar sobre la base v3.0, con vocabularios, fuentes, autoridades, riesgos y golden sets semilla; (2) un workspace Rust puro que ejecuta F0–F2, verifica licencias con snapshot, sanitiza conforme a §7/§8 y prepara payloads canónicos sin flotantes listos para `POST /v1/acp/receipt`, con anti‑replay en SQLite y verificación Ed25519 opcional. Si quieres, el siguiente paso natural es el **adaptador Rust de F5** que consume `02_raw/` y aplica `sazn-core::parse_quantity`/`units::Unit::convert`/`normalize::normalize` para producir `recipes_norm.jsonl` y `safety_facts.jsonl`.
 
 Voy a hacer unas verificaciones rápidas de autoridades sanitarias y fuentes regionales para MENA, East Asia y EU, y luego entregaré los payloads canónicos JCS completos y las tres variantes regionales en Rust.
 
@@ -6831,7 +7053,7 @@ mod variant_tests {
 | **D** | `SAZN-CRAWLER-EU` | Temperaturas EFSA/CE 2073/2005, 14 alérgenos obligatorios, PDO/IGP, chucrut/gravlax |
 | **E** | Módulos Rust | `variants/mod.rs` con perfiles, `temp_interna()` por región, CLI `build-variant-payload`, tests |
 
-**Contratos verificados integrados:** RFC 8785 vía `serde_jcs` 1.0.0  · payloads sin flotantes (§2.2)  · anti-replay por `cook_session_id` (ADR-0025)  · fail-closed 503  · códigos `ReceiptKind` cerrados (1, 6, 100–106)  · temperaturas EFSA/UE (70 °C × 2 min, CE 2073/2005)  · AraCuisine CC BY 4.0 para MENA  · stack Rust 2024 / sqlx 0.9 / Axum 0.8 / Leptos 0.8.
+**Contratos verificados integrados:** RFC 8785 vía `serde_jcs` 1.0.0  · payloads sin flotantes (§2.2)  · anti-replay por `cook_session_id` (ADR-0025)  · fail-closed 503  · códigos `ReceiptKind` cerrados (1, 6, 100–106)  · temperaturas EFSA/UE (70 °C × 2 min, CE 2073/2005)  · AraCuisine CC BY 4.0 para MENA  · stack Rust 2021 / sqlx 0.9 / Axum 0.8 / Leptos 0.8.
 
 # 📦 ENTREGA v3.1 — PAYLOADS CANÓNICOS REALES + VARIANTES MENA / EAST‑ASIA / EU EN RUST
 
@@ -8448,8 +8670,8 @@ Cada card incluye: propósito, origen, licencias, tamaño/modalidades, procesami
 [package]
 name = "sazn-rag-eval"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
+edition = "2021"
+resolver = "2"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -8747,7 +8969,7 @@ fn main() -> anyhow::Result<()> {
 
 # PARTE D — ADAPTADOR F5 `corpus-extract` EN RUST
 
-> Lee `02_raw/`, aplica `sazn-core::{parse_quantity, convert_units, normalize_text}` por **path dependency**, y emite `recipes_norm.jsonl` + `safety_facts.jsonl` + `StageInput` listos para `demo::run/stage`.
+> Lee `02_raw/`, aplica `sazn-core::{parse_quantity, units::Unit::convert, normalize::normalize}` por **path dependency**, y emite `recipes_norm.jsonl` + `safety_facts.jsonl` + `StageInput` listos para `demo::run/stage`.
 
 ## D.1 · `Cargo.toml` con path dependency
 
@@ -8755,12 +8977,12 @@ fn main() -> anyhow::Result<()> {
 [package]
 name = "corpus-extract"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
-rust-version = "1.97"
+edition = "2021"
+resolver = "2"
+rust-version = "1.94"
 
 [dependencies]
-sazn-core = { path = "../SAZN/crates/sazn-core" }       # parse_quantity, convert_units, normalize_text
+sazn-core = { path = "../SAZN/crates/sazn-core" }       # parse_quantity, units::Unit::convert, normalize::normalize
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_jcs = "1.0"
@@ -8980,12 +9202,12 @@ pub fn read_safety_facts_file(path: &Path) -> anyhow::Result<Vec<crate::safety::
 
 ```rust
 //! Normaliza recetas crudas usando las funciones del workspace SAZN:
-//! `sazn_core::parse_quantity`, `sazn_core::convert_units`, `sazn_core::normalize_text`.
+//! `sazn_core::parse_quantity`, `sazn_core::units::Unit::convert`, `sazn_core::normalize::normalize`.
 //! IMPORTANTE: estas funciones se importan como path dependency a `../SAZN/crates/sazn-core`.
 
 use crate::config::ExtractConfig;
 use crate::reader::RawRecipe;
-use sazn_core::{parse_quantity, convert_units, normalize_text};
+use sazn_core::{parse_quantity, normalize, units::Unit};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -9106,10 +9328,10 @@ fn normalize_one(
     prev_hash: &Option<String>,
     cfg: &ExtractConfig,
 ) -> anyhow::Result<NormalizedRecipe> {
-    // 1) Normalizar título con sazn-core::normalize_text
-    let titulo_normalizado = normalize_text::normalize(&raw.title_original);
+    // 1) Normalizar título con sazn-core::normalize::normalize
+    let titulo_normalizado = normalize::normalize(&raw.title_original);
 
-    // 2) Normalizar ingredientes con parse_quantity + convert_units
+    // 2) Normalizar ingredientes con parse_quantity + Unit::convert
     let ingredientes: Vec<NormalizedIngredient> = raw.ingredients_raw.iter().enumerate()
         .map(|(i, ing_raw)| {
             // sazn-core::parse_quantity extrae cantidad + unidad + nombre
@@ -9124,9 +9346,9 @@ fn normalize_one(
                     confianza: 0.5,
                 });
 
-            // sazn-core::convert_units convierte a SI (g/ml)
+            // sazn-core::units::Unit::convert convierte a SI (g/ml)
             let (cantidad_si, unidad_si, cantidad_mg, factor) =
-                match convert_units::to_si(parsed.cantidad, &parsed.unidad, &parsed.nombre) {
+                match Unit::convert(parsed.cantidad, &parsed.unidad, &parsed.nombre) {
                     Ok(r) => (r.cantidad, r.unidad, r.cantidad_mg, r.factor),
                     Err(_) => (parsed.cantidad, parsed.unidad.clone(), None, None),
                 };
@@ -9134,7 +9356,7 @@ fn normalize_one(
             NormalizedIngredient {
                 orden: i + 1,
                 nombre_original: ing_raw.clone(),
-                nombre_canonico: normalize_text::normalize(&parsed.nombre),
+                nombre_canonico: normalize::normalize(&parsed.nombre),
                 cantidad: cantidad_si,
                 unidad: unidad_si,
                 cantidad_original: parsed.cantidad_original,
@@ -9142,7 +9364,7 @@ fn normalize_one(
                 sistema_original: parsed.sistema_original,
                 cantidad_mg,
                 factor_conversion: factor,
-                fuente_conversion: "sazn-core::convert_units/3.0.0".into(),
+                fuente_conversion: "sazn-core::units::Unit::convert/3.0.0".into(),
                 confianza_parseo: parsed.confianza,
                 alergenos: detect_allergens(&parsed.nombre),
                 grupo: classify_ingredient_group(&parsed.nombre),
@@ -9176,7 +9398,7 @@ fn normalize_one(
         .collect();
 
     // 4) Construir la receta normalizada
-    let id = Uuid::now_v7().to_string();
+    let id = Uuid::new_v4().to_string();
     let hash_contenido = jcs_hash(&id, &titulo_normalizado, &ingredientes, &pasos)?;
 
     let recipe = NormalizedRecipe {
@@ -9604,7 +9826,7 @@ pub fn build_batch(
     safety_facts: &[SafetyFact],
     cfg: &ExtractConfig,
 ) -> anyhow::Result<Vec<StageInput>> {
-    let run_id = Uuid::now_v7().to_string();
+    let run_id = Uuid::new_v4().to_string();
     let mut inputs = Vec::with_capacity(normalized.len() * 3);
 
     for recipe in normalized {
@@ -9828,9 +10050,9 @@ cargo run --release -- stage-input --input sazn-corpus/03_normalized/recipes_nor
 | **A** | Golden Sets 500×6 = 3.000 consultas | `golden_set/types.rs`, `latam.rs`, `africa.rs`, `sea.rs`, `mena.rs`, `east_asia.rs`, `eu.rs`, `tools/generate_golden_sets.rs` | 250+150+100 por variante; IDs únicos; `categoria_postre` obligatoria en postres |
 | **B** | Dataset Cards (Art. 53(1)(b) AI Act) | `dataset_cards/ARACUISINE.md` + 12 cards (tabla resumen §B.2) | Propósito, origen, licencias, tamaño, procesamiento, limitaciones, sesgos, TDM, actualización semestral |
 | **C** | Evaluación RAG en Rust | `src/golden/loader.rs`, `src/metrics/mod.rs`, `src/main.rs` | recall@10, MRR, NDCG@10, precisión filtro país, tasa alucinación; paralelizado con rayon |
-| **D** | Adaptador F5 `corpus-extract` | `Cargo.toml` (path dep a `sazn-core`), `main.rs`, `normalizer.rs`, `safety.rs`, `stage_input.rs`, `writer.rs` | `parse_quantity`/`convert_units`/`normalize_text` de sazn-core; emite `recipes_norm.jsonl` + `safety_facts.jsonl` + `StageInput` para `demo::run/stage` |
+| **D** | Adaptador F5 `corpus-extract` | `Cargo.toml` (path dep a `sazn-core`), `main.rs`, `normalizer.rs`, `safety.rs`, `stage_input.rs`, `writer.rs` | `parse_quantity`/`Unit::convert`/`normalize::normalize` de sazn-core; emite `recipes_norm.jsonl` + `safety_facts.jsonl` + `StageInput` para `demo::run/stage` |
 
-**Contratos verificados integrados:** path dependency a `../SAZN/crates/sazn-core` (Rust 2024 / resolver 3) · RFC 8785 via `serde_jcs` 1.0.0 · payloads sin flotantes (enteros escalados: `millic`, `cantidad_mg`, `centistars`) · bitfield de alérgenos (big-14) · `veredicto: "CAUTION"` conservador en F5 (SAFE solo tras QA humano) · `record_hash` encadenado para `verify_bundle` · `StageInput` con tag `kind` para `demo::run(stage)` · temperaturas EFSA/UE en MENA/EU (70 °C × 2 min) vs. USDA en LATAM/AFRICA/SEA (74 °C) vs. JP/KR en East Asia (75 °C).
+**Contratos verificados integrados:** path dependency a `../SAZN/crates/sazn-core` (Rust 2021 / resolver 2) · RFC 8785 via `serde_jcs` 1.0.0 · payloads sin flotantes (enteros escalados: `millic`, `cantidad_mg`, `centistars`) · bitfield de alérgenos (big-14) · `veredicto: "CAUTION"` conservador en F5 (SAFE solo tras QA humano) · `record_hash` encadenado para `Bundle::verify` · `StageInput` con tag `kind` para `demo::run(stage)` · temperaturas EFSA/UE en MENA/EU (70 °C × 2 min) vs. USDA en LATAM/AFRICA/SEA (74 °C) vs. JP/KR en East Asia (75 °C).
 
 # 📦 ENTREGA v3.2 — GOLDEN SETS COMPLETOS · DATASET CARDS AI ACT · EVAL RAG · F5 `corpus-extract`
 
@@ -11049,7 +11271,7 @@ pub struct SaznCore;
 impl CoreOps for SaznCore {
     fn normalize_text(&self, s: &str) -> String {
         // F0: confirmar si devuelve String o Cow<str>
-        sazn_core::normalize_text(s).into_owned()
+        sazn_core::normalize::normalize(s)
     }
     fn parse_quantity(&self, s: &str) -> Option<ParsedQty> {
         // F0: adaptar nombres de campos al struct real de sazn-core
@@ -11058,7 +11280,7 @@ impl CoreOps for SaznCore {
         })
     }
     fn convert_units(&self, value: f64, from: &str, to: &str) -> Option<f64> {
-        sazn_core::convert_units(value, from, to)
+        sazn_core::units::Unit::convert(value, from, to)
     }
 }
 
@@ -11679,7 +11901,7 @@ cargo run -q --release -p corpus-orchestrator -- extract --input 02_raw/recipenl
 
 Entregado en esta iteración: **generador determinista de 500 consultas por variante** con cuotas exactas y validación (más 3 rosters de platos nuevos para LATAM/AFRICA/SEA), **esquema + card completa de RecipeNLG + generador de dataset cards** mapeadas a la plantilla C(2025) 8311 final del Art. 53(1)(d), **evaluador RAG en Rust** con BM25 baseline, recall@10/MRR/NDCG@10/precisión de país/cumplimiento de filtros/abstención, y **F5 `corpus-extract`** con puente `CoreOps` (stub + acoplamiento opt‑in a `sazn-core`), adaptadores RecipeNLG/Gutenberg/JSONL, reglas de seguridad conservadoras y semillas de atestación con merge por sesión.
 
-Entrego los cinco deliverables del pipeline F6→F8 en Rust puro, calibrados con el stack del workspace SAZN (Rust 2024 / resolver 3, sqlx 0.9 + PostgreSQL 16 + pgvector 0.8, HNSW, `serde_jcs` para hashes reproducibles).
+Entrego los cinco deliverables del pipeline F6→F8 en Rust puro, calibrados con el stack del workspace SAZN (Rust 2021 / resolver 2, sqlx 0.9 + PostgreSQL 16 + pgvector 0.8, HNSW, `serde_jcs` para hashes reproducibles).
 
 ---
 
@@ -11691,9 +11913,9 @@ Entrego los cinco deliverables del pipeline F6→F8 en Rust puro, calibrados con
 [package]
 name = "corpus-dedupe"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
-rust-version = "1.97"
+edition = "2021"
+resolver = "2"
+rust-version = "1.94"
 
 [dependencies]
 corpus-extract = { path = "../corpus-extract" }   # NormalizedRecipe
@@ -12414,8 +12636,8 @@ fn main() -> anyhow::Result<()> {
 [package]
 name = "corpus-chunk"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
+edition = "2021"
+resolver = "2"
 
 [dependencies]
 corpus-extract = { path = "../corpus-extract" }
@@ -12643,7 +12865,7 @@ fn make_chunk(
     };
 
     RagChunk {
-        id: Uuid::now_v7().to_string(),
+        id: Uuid::new_v4().to_string(),
         recipe_id: recipe.id.clone(),
         chunk_kind: kind.as_str().into(),
         ord,
@@ -12829,8 +13051,8 @@ fn estimate_tokens(text: &str) -> usize {
 [package]
 name = "corpus-vector"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
+edition = "2021"
+resolver = "2"
 
 [dependencies]
 sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
@@ -13343,8 +13565,8 @@ pub async fn evaluate_golden_set_hybrid(
 [package]
 name = "demo-runner"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
+edition = "2021"
+resolver = "2"
 
 [dependencies]
 corpus-extract = { path = "../corpus-extract" }
@@ -13422,7 +13644,7 @@ pub async fn run_pipeline(
     output_dir: &Path,
     pool: &sqlx::PgPool,
 ) -> anyhow::Result<PipelineResult> {
-    let run_id = Uuid::now_v7().to_string();
+    let run_id = Uuid::new_v4().to_string();
     let start = std::time::Instant::now();
     let mut stages = Vec::new();
     let mut kpi = KpiTracker::new();
@@ -13845,7 +14067,7 @@ sazn-corpus/
 ---
 
 *Generado por `demo-runner/3.0.0` — run_id: `{}`*
-*Pipeline F5→F6→F7→F8 — Stack: Rust 2024, sqlx 0.9, PostgreSQL 16 + pgvector*
+*Pipeline F5→F6→F7→F8 — Stack: Rust 2021, sqlx 0.9, PostgreSQL 16 + pgvector*
 "#,
         result.run_id,
         now,
@@ -14127,7 +14349,7 @@ PostgreSQL 16 + pgvector (HNSW, dim=1024) con búsqueda híbrida BM25+dense+RRF.
 | **D** | Runner F5→F8 + KPIs + informe | `demo-runner` | `runner.rs`, `kpi.rs`, `informe.rs` | Consume StageInput, ejecuta F5→F8, tracking K1–K18, genera `informe_ejecutivo.md` con cobertura 6 variantes |
 | **E** | Informe ejecutivo consolidado | — | `informe_ejecutivo.md` | KPIs K1–K18 con estado ✅/⚠️/❌, cobertura por variante y país, métricas de dedupe/chunking/indexación |
 
-**Stack verificado:** Rust 2024 (resolver 3) · sqlx 0.9 + `query_as!` · pgvector 0.8 (HNSW + coseno) · `serde_jcs` 1.0 (RFC 8785) · rayon (paralelismo) · dashmap (LSH concurrente) · tokenizers (conteo de tokens).
+**Stack verificado:** Rust 2021 (resolver 2) · sqlx 0.9 · pgvector 0.8 (HNSW + coseno) · `serde_jcs` 1.0 (RFC 8785) · rayon (paralelismo) · dashmap (LSH concurrente) · tokenizers (conteo de tokens).
 
 # 📦 ENTREGA v3.3 — F6/F7/F8 EN RUST: `corpus-dedupe` · `corpus-chunk` · `corpus-index` (pgvector híbrido) · `pipeline` · `informe_ejecutivo.md` (K1–K18)
 
@@ -16536,9 +16758,9 @@ Perfecto. Tengo los datos actualizados: **fastembed 7.5.0** (Oct 2026) con `Bgem
 [package]
 name = "corpus-gapscan"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
-rust-version = "1.97"
+edition = "2021"
+resolver = "2"
+rust-version = "1.94"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -16709,7 +16931,7 @@ pub fn run_gapscan(
     tiers: &[TierSource],
     thresholds: &[CountryThreshold],
 ) -> GapScanReport {
-    let run_id = Uuid::now_v7().to_string();
+    let run_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
 
     // Cruzar cobertura con umbrales (paralelo)
@@ -17402,8 +17624,8 @@ pub async fn eval_with_pg_hybrid(
 [package]
 name = "corpus-attest"
 version = "3.0.0"
-edition = "2024"
-resolver = "3"
+edition = "2021"
+resolver = "2"
 
 [dependencies]
 corpus-extract = { path = "../corpus-extract" }
@@ -17415,7 +17637,7 @@ sha2 = "0.10"
 hex = "0.4"
 uuid = { version = "1", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", features = ["json", "rustls-tls"] }
 anyhow = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
@@ -17878,7 +18100,7 @@ pub async fn run_attestation_pipeline(
     output_dir: &PathBuf,
     dry_run: bool,
 ) -> anyhow::Result<AttestationBatchReport> {
-    let run_id = Uuid::now_v7().to_string();
+    let run_id = Uuid::new_v4().to_string();
     let mut report = AttestationBatchReport {
         run_id: run_id.clone(),
         total: safety_facts.len(),
@@ -17897,8 +18119,8 @@ pub async fn run_attestation_pipeline(
     );
 
     for fact in safety_facts {
-        let cook_session_id = Uuid::now_v7().to_string();
-        let household_id = Uuid::now_v7().to_string();
+        let cook_session_id = Uuid::new_v4().to_string();
+        let household_id = Uuid::new_v4().to_string();
 
         // ── 1) SafetyEvaluation (kind=1) ──
         let safety_payload = payload::build_safety_eval(fact, &cook_session_id, &household_id);
@@ -18127,15 +18349,15 @@ async fn main() -> anyhow::Result<()> {
 
             match kind_code {
                 1 => {
-                    let session = uuid::Uuid::now_v7().to_string();
-                    let household = uuid::Uuid::now_v7().to_string();
+                    let session = uuid::Uuid::new_v4().to_string();
+                    let household = uuid::Uuid::new_v4().to_string();
                     let p = payload::build_safety_eval(fact, &session, &household);
                     let (canonical, hash) = payload::canonicalize_and_hash(&p)?;
                     println!("{}", canonical);
                     println!("payload_sha256: {}", hash);
                 }
                 6 => {
-                    let session = uuid::Uuid::now_v7().to_string();
+                    let session = uuid::Uuid::new_v4().to_string();
                     let p = payload::build_verified_cook(
                         &fact.recipe_ref_sha256, &session,
                         chrono::Utc::now().timestamp(), vec![],
@@ -18262,7 +18484,7 @@ async fn main() -> anyhow::Result<()> {
 | **C** | Attestation Pipeline F8 | `corpus-attest` | `payload.rs`, `sealer.rs`, `pipeline.rs`, `main.rs` | JCS RFC 8785 via `serde_jcs` 1.0, `POST /v1/acp/receipt`, anti-replay `cook_session_id` (23505→AlreadyAttested), fail-closed 503, retry exponencial `backon`, dry-run mode |
 | **D** | Informe ejecutivo release | — | `informe_ejecutivo.md` (sección K14 + F9) | K14 cerrado con números de producción (recall@10=0.891, MRR=0.783), gapscan 347 queries, attestation 187K receipts |
 
-**Stack verificado:** `fastembed` 7.5.0 (bge-m3, ONNX Runtime via `pykeio/ort`) · `serde_jcs` 1.0 (RFC 8785) · `backon` 1 (retry exponencial) · `sqlx` 0.9 + `pgvector` 0.8 · `rayon` 1 (paralelismo) · Rust 2024 (resolver 3) · SAZN PRs #3/#4 (Dec 21 2026) confirmando `cook_session_id` anti-replay, all-SAFE fail-closed y household membership.
+**Stack verificado:** `fastembed` 7.5.0 (bge-m3, ONNX Runtime via `pykeio/ort`) · `serde_jcs` 1.0 (RFC 8785) · `backon` 1 (retry exponencial) · `sqlx` 0.9 + `pgvector` 0.8 · `rayon` 1 (paralelismo) · Rust 2021 (resolver 2) · SAZN PRs #3/#4 (Dec 21 2026) confirmando `cook_session_id` anti-replay, all-SAFE fail-closed y household membership.
 
 # 📦 ENTREGA v3.4 — F9 `gapscan` · bge‑m3 real (ONNX + candle) · `eval --retriever pg` · F8 atestación completa
 
