@@ -18,9 +18,10 @@ ni distribuir hasta resolverlo.
 - Toda dependencia debe pasar `cargo deny check bans sources licenses` antes de
   escribir código (regla de autonomía 3). Allowlist en `deny.toml` (ADR-0011),
   con las licencias adicionales registradas en ADR-0013 y ADR-0014.
-- NexusZT es Apache-2.0; `aws-lc-rs` está declarado en el workspace pero aún no
-  se usa (no aparece en `Cargo.lock`): verificar sus notas de licencia al
-  integrarlo.
+- NexusZT es Apache-2.0; `aws-lc-rs` ya no está declarado en el workspace (dep
+  sin uso eliminada, ADR-0010): aparece en `Cargo.lock` solo como transitiva de
+  `rustls`, y su licencia se valida con `cargo deny` como el resto del árbol
+  (ADR-0031).
 
 ## Datos
 - Recetas del usuario: propiedad del usuario; exportables y borrables.

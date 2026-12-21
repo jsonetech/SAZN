@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: R35 - sellado idempotente por `(recipe_id, constraints_snapshot_at, recipe_checksum)` en `feat/sealing-idempotency` (completa y VERIFICADA, pendiente de commit) | Última verificación: 2026-12-21
+- Fase actual: rama `feat/sealing-idempotency` - R35 (sellado idempotente por `(recipe_id, constraints_snapshot_at, recipe_checksum)`, ADR-0030), el fix del pin de SAFETY.md, la limpieza de deps sin uso (ADR-0010) y la actualización de dependencias a la última estable (ADR-0031, sin commitear al momento de escribir esto); pendiente de commit y entrega | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -12,7 +12,7 @@
   - R7: `sazn-server::import` (JSON-LD/microdata sin IA, robots.txt RFC 9309, confianza 9500/8500/4000, límites MIME y tamaño); 114 tests unitarios de servidor (+52 de import) + 3 de integración
   - R8: `sazn-receipt` + `sazn-nexus` (recibos firmados, verificación Merkle, bundle auto-verificable, cliente del sidecar con mapeo de errores); 243 tests del workspace; `nexus-acp` por ruta local (ADR-0006)
   - R9: `sazn-server::ai` (capabilities con registry, guards de inyección/presupuesto, schema estricto y evals en bp; proveedor fake en tests); 290 tests del workspace
-  - R10: `sazn-proto` (DTOs de veredicto/receta), `sazn-client::config` y `sazn-web` (design system Leptos 0.7, shell, i18n es/ca/en, library/detail/review, Cook Mode stub); 346 tests del workspace
+  - R10: `sazn-proto` (DTOs de veredicto/receta), `sazn-client::config` y `sazn-web` (design system Leptos (hoy 0.8), shell, i18n es/ca/en, library/detail/review, Cook Mode stub); 346 tests del workspace
   - R11: Cook Mode en `sazn-web` (pantalla always-on, 3 timers concurrentes con barra `aria-live`, pill de seguridad persistente, wake lock con fallback, sesión offline reanudable vía `CookSessionStore`, texto 24-40 px); 378 tests del workspace
   - R12: verificación offline en `sazn-client` (cache tras `VerdictStore`, pubkey embebida, stale o cambio de engine → Unknown) y bundle de terceros con CLI `sazn-verify` en `sazn-receipt`; 400 tests del workspace
   - R13: hardening - export de datos (`GET /api/account/export`) y borrado de cuenta idempotente con ledger pseudonimizado (`DELETE /api/account`), auditoría a11y con correcciones de contraste/ARIA, wasm hydrate 257,560 B gzip (< 300 KB) y auditoría WASM RS-12 sin marcadores del KKG; 413 tests del workspace
@@ -40,15 +40,17 @@
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de `feat/sealing-idempotency` y entrega; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de `feat/sealing-idempotency` y entrega; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto, re-ejecutar `ci` y la suite Postgres tras la actualización de dependencias (ADR-0031)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0030
+  - ADR-0001 … ADR-0031
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
   - Sin warnings de Cargo del workspace desde 2026-12-21: se eliminaron del `Cargo.toml` raíz las 9 deps sin uso (`aws-lc-rs`, `criterion`, `gloo-timers`, `insta`, `jsonwebtoken`, `leptos_axum`, `leptos_router`, `rexie`, `zeroize`); se re-agregan con versión verificada cuando una fase las consuma (ADR-0010 actualizado). Queda solo el aviso de futuro rechazo de `proc-macro-error2 v2.0.1`, transitivia de los macros de Leptos, ajena al workspace
+  - sqlx 0.9.1 exige `rust-version = 1.94.0` y el workspace declara 1.90: el bump se hizo por decisión humana aceptada, pero el `rust-version` declarado debe subirse a 1.94 (la toolchain instalada 1.100.1 compila igual) - ADR-0031
+  - Actualización de dependencias (ADR-0031): `cargo deny` pasaba antes del bump de sqlx (pendiente de re-ejecución) y `multiple-versions = warn` reporta majors duplicados transitivos (`sha2` 0.10+0.11, `hmac` 0.12+0.13, `reqwest` 0.12+0.13, `tower-http` 0.6+0.7)
   - KKG: el plural catalán `ous` no resuelve (stem por debajo de `MIN_PLURAL_STEM_LEN`); evals: set dorado semilla de 12 recetas vs 200 por versión de modelo que exige EVALS.md
   - R10: Playwright/axe no instalados (cobertura equivalente vía SSR markup + ARIA), wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta` pendientes
   - R11: IndexedDB (`rexie`) sin conectar (store detrás de `CookSessionStore`), E2E real de navegador (Playwright/axe, modo avión) no ejecutable acá; wake lock/timers/resume cubiertos solo por tests de lógica/SSR

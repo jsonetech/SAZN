@@ -3,8 +3,8 @@
 SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Leptos SSR/hydrate client, Axum + Postgres server. Food-safety verdicts are computed server-side and cryptographically attested through NexusZT.
 
 ## Current repo state
-- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/`. The R0-R13 plan plus later slices (R14-R35: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes, safety-evaluate writer, seal degradation, idempotent sealing) are implemented and verified; R14-R34 are merged to `main` through PRs #1-#15 and R35 is on `feat/sealing-idempotency`, pending commit.
-- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0030), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
+- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/`. The R0-R13 plan plus later slices (R14-R35: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes, safety-evaluate writer, seal degradation, idempotent sealing) are implemented and verified; R14-R34 are merged to `main` through PRs #1-#15 and R35 is on `feat/sealing-idempotency`, pending commit. The branch also carries the dependency update to latest stable (ADR-0031).
+- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0031), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
 - Do not invent code that contradicts the docs; when code and docs disagree, code wins and the doc gets a `docs/DECISIONS.md` entry.
 
 ## Read the contract before changing anything
@@ -13,10 +13,11 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 - `docs/DESIGN.md` - visual system (`SOCIAL.md` and `ANEXO-A` cover social layer and server/web engineering).
 - Precedence: safety & privacy > SAFETY.md > TRUST.md > BLUEPRINT.md > agent preference.
 - Docs are written in Spanish; keep them in Spanish. Code, identifiers and code comments stay English and ASCII (crate name `sazn`, never `sazón` or tildes).
-- The git remote is `jsonetech/SAZN` (the repository URL inside the BLUEPRINT Cargo template still says `SAZ-N`; the real `Cargo.toml` is correct).
+- The git remote is `jsonetech/SAZN` (the repository URL inside the BLUEPRINT Cargo template still says `SAZ-N`, and its pinned dependency versions are stale too; the real root `Cargo.toml` is authoritative).
+- `docs/BLUEPRINT.md`, `docs/SAFETY.md` and `docs/DESIGN.md` are the user-authored contract: do not edit them on your own initiative; fix the process docs and report contradictions instead.
 
 ## Hard invariants (never violate even when it seems simpler)
-- Rust only; workspace `edition = "2021"` + `resolver = "2"`; `rust-version = "1.90"`. The root `Cargo.toml` is the only version arbiter.
+- Rust only; workspace `edition = "2021"` + `resolver = "2"`; `rust-version = "1.94"` (raised from 1.90 because sqlx 0.9.1 requires it - ADR-0031; the installed toolchain is 1.100.1). The root `Cargo.toml` is the only version arbiter.
 - Edition-2021 trap: Cargo ignores `default-features = false` on inherited deps. The `no_std` crates (`sazn-core`, `sazn-kkg`, `sazn-safety`) declare dependencies directly, never via `dep.workspace = true`.
 - Every number is an integer (`ConfidenceBp`, `CentiStars`, `MicroUsd`, `Quantity{num,den}`, `DeciCelsius`, `MilliUnit`, `Seconds`): no floats in the verdict/wire path (NexusZT rejects floats).
 - Zero `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!`; zero `unsafe` except the WASM C-ABI adapter; locks use `unwrap_or_else(|e| e.into_inner())`.
@@ -29,6 +30,7 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 - Format gate is SCOPED: `cargo fmt --all` can walk external sources (the NexusZT checkout, CRLF) and fail (ADR-0015). Use the `cargo fmt -p <packages> -- --check` list from `scripts/ci.ps1`; add new packages to it.
 - Single package: `cargo test -p sazn-core`, `cargo clippy -p sazn-safety --all-targets --locked -- -D warnings`.
 - DB integration tests: `crates/sazn-server/tests/postgres.rs` skip without `DATABASE_URL`; with a Postgres 16 instance they apply the sqlx migrations and run. `cargo test -p sazn-server --test postgres`.
+- sqlx 0.9 rejects dynamic SQL strings: `format!`-built SQL made only of fixed fragments (never user input) must be wrapped in `sqlx::AssertSqlSafe`, in the server AND its tests, or the build fails with E0277 "dynamic SQL strings should be audited".
 - WASM audit (RS-12): `bash scripts/audit-wasm.sh` rebuilds the hydrate wasm-release artifact and asserts no KKG/safety markers leak.
 - Bundle verification: `bash scripts/verify-bundle.sh <bundle-dir>` or the `sazn-verify` CLI in `sazn-receipt`.
 - The rest of the suite is hermetic (fake providers/transports for AI, TTS, voice and Stripe).

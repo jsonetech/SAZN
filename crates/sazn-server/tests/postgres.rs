@@ -3962,17 +3962,17 @@ async fn fail_the_next_pending_delete(
     recipe_id: Uuid,
 ) -> Result<String, Box<dyn Error>> {
     let name = format!("fail_pending_delete_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE FUNCTION {name}() RETURNS trigger AS $$ \
          BEGIN RAISE EXCEPTION 'forced write failure'; END; $$ LANGUAGE plpgsql"
-    ))
+    )))
     .execute(pool)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER {name} BEFORE DELETE ON pending_receipts \
          FOR EACH ROW WHEN (OLD.recipe_id = '{recipe_id}'::uuid) \
          EXECUTE FUNCTION {name}()"
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(name)
@@ -3980,10 +3980,12 @@ async fn fail_the_next_pending_delete(
 
 /// Drops the trigger (and its function) of [`fail_the_next_pending_delete`].
 async fn drop_pending_delete_failure(pool: &PgPool, name: &str) -> Result<(), Box<dyn Error>> {
-    sqlx::query(&format!("DROP TRIGGER {name} ON pending_receipts"))
-        .execute(pool)
-        .await?;
-    sqlx::query(&format!("DROP FUNCTION {name}()"))
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {name} ON pending_receipts"
+    )))
+    .execute(pool)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP FUNCTION {name}()")))
         .execute(pool)
         .await?;
     Ok(())

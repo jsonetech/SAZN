@@ -10,7 +10,7 @@
 //! constant-time (`hmac::Mac::verify_slice`), so a forged signature leaks no
 //! information through timing.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
 

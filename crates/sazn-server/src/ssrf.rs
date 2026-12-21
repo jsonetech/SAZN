@@ -272,9 +272,10 @@ impl HickoryHostResolver {
     pub fn from_system() -> Result<Self, SsrfError> {
         let builder =
             TokioResolver::builder_tokio().map_err(|error| SsrfError::Dns(error.to_string()))?;
-        Ok(Self {
-            resolver: builder.build(),
-        })
+        let resolver = builder
+            .build()
+            .map_err(|error| SsrfError::Dns(error.to_string()))?;
+        Ok(Self { resolver })
     }
 }
 
