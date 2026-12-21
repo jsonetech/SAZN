@@ -51,11 +51,11 @@
 //!   snapshot must be written by the engine in the same transaction as the
 //!   evaluation, so wiring it from the stub would be wrong, not just
 //!   incomplete.
-//! - `NexusZT`'s `POST /v1/acp/receipt` exists upstream, but its kind registry
-//!   admits only its own `Decision` and `AuditGap` kinds: a Verified Cook
-//!   ([`ReceiptKind::VerifiedCook`], code 2) is refused as not attestable
-//!   until the upstream registry admits SAZN's kinds. This client already
-//!   speaks the endpoint's actual request and response shapes.
+//! - `NexusZT`'s `POST /v1/acp/receipt` exists upstream and its registry now
+//!   admits `VerifiedCook` as code `6` ([`ReceiptKind::VerifiedCook`]); SAZN's
+//!   other kinds stay in the private code range `100+` until upstream admits
+//!   them. This client already speaks the endpoint's actual request and
+//!   response shapes.
 
 use std::future::Future;
 use std::pin::Pin;
