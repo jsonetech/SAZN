@@ -33,12 +33,15 @@ use sazn_server::layers::rate_limit::RateLimitState;
 use sazn_server::policy::PolicyEngine;
 use sazn_server::realtime::Notifier;
 use sazn_server::router::router;
-use sazn_server::safety_evaluation::{EVALUATION_INPUT_UNREADABLE, RECEIPT_UNSEALED};
+use sazn_server::safety_evaluation::{
+    EVALUATION_INPUT_UNREADABLE, RECEIPT_SEAL_FAILED, RECEIPT_UNSEALED,
+};
 use sazn_server::ssrf::{
     HickoryHostResolver, ReqwestTransport, SafeFetcher, SsrfPolicy, FETCH_TIMEOUT, MAX_BODY_BYTES,
 };
 use sazn_server::state::AppState;
 use sazn_server::verified_cook_receipt::{issue, IssueError, ReceiptSealer, SealFuture};
+use sazn_server::verified_cooks::ATTESTATION_NOT_POSSIBLE;
 use sqlx::{PgPool, Row};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -3304,6 +3307,40 @@ async fn a_failed_seal_is_a_503_and_records_nothing() -> Result<(), Box<dyn Erro
     Ok(())
 }
 
+#[tokio::test]
+async fn verified_cooks_refuse_a_recipe_stored_without_a_receipt() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let (recipe_id, _household, session) = seed_attestable_cook(&pool, &owner).await?;
+    // The stored evaluation is all-SAFE, but it carries no sealed receipt id:
+    // an unsealed verdict can never back a Verified Cook.
+    sqlx::query("UPDATE recipes SET safety_receipt_id = NULL WHERE id = $1")
+        .bind(recipe_id)
+        .execute(&pool)
+        .await?;
+    let state = app_state_with_sealer(&pool, &owner, Arc::new(ReceiptFake::ok()))?;
+    let response = router(state)
+        .oneshot(verified_cook_request(recipe_id, session, 450)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = response_json(response).await?;
+    assert_eq!(
+        body.pointer("/code").and_then(serde_json::Value::as_str),
+        Some(ATTESTATION_NOT_POSSIBLE)
+    );
+    // Fail-closed at the receipt link: no Verified Cook row was recorded.
+    let stored: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE cook_session_id = $1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, 0);
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
 /// One authenticated safety-evaluation request.
 fn evaluate_request(recipe_id: Uuid) -> Result<Request<Body>, Box<dyn Error>> {
     authed_request(
@@ -3736,8 +3773,8 @@ async fn safety_evaluate_is_idempotent_and_reevaluates_after_a_constraint_change
 }
 
 #[tokio::test]
-async fn safety_evaluate_leaves_the_row_untouched_when_the_seal_fails() -> Result<(), Box<dyn Error>>
-{
+async fn safety_evaluate_stores_the_verdict_unsealed_when_the_seal_fails(
+) -> Result<(), Box<dyn Error>> {
     let Some(pool) = pool().await else {
         return Ok(());
     };
@@ -3754,22 +3791,63 @@ async fn safety_evaluate_leaves_the_row_untouched_when_the_seal_fails() -> Resul
     )
     .await?;
     set_checksum(&pool, recipe_id, &"ab".repeat(32)).await?;
+    let declared = (Utc::now() - chrono::Duration::minutes(5)).trunc_subsecs(6);
+    insert_constraint(
+        &pool,
+        household,
+        &owner,
+        "allergy",
+        4,
+        Some("crustaceans"),
+        declared,
+    )
+    .await?;
     let failing = Arc::new(ReceiptFake::failing());
-    let state = app_state_with_sealer(&pool, &owner, failing)?;
+    let state = app_state_with_sealer(&pool, &owner, failing.clone())?;
 
+    // AuditFailureMode::Block: the sidecar could not seal, so the verdict is
+    // delivered unsealed and marked - a 200, never an error, never verified.
     let response = post_evaluate(&state, recipe_id).await?;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await?;
+    assert_eq!(body.pointer("/receipt_id_hex"), None);
     assert_eq!(
-        body.pointer("/code").and_then(serde_json::Value::as_str),
-        Some("RECEIPT_NOT_SEALED")
+        body.pointer("/receipt_absent_reason")
+            .and_then(serde_json::Value::as_str),
+        Some(RECEIPT_SEAL_FAILED)
     );
-    // No half-written row: the stored evaluation and snapshot are unchanged.
+    let Some(returned) = body.pointer("/evaluation") else {
+        return Err("the response carries the evaluation".into());
+    };
+
+    // The write is complete, just unsealed: the evaluation, its versions and
+    // the snapshot it read are stored, the receipt column stays NULL and the
+    // revision advanced exactly once.
     let stored = stored_safety(&pool, recipe_id).await?;
-    assert_eq!(stored.evaluation, None);
-    assert_eq!(stored.snapshot_at, None);
     assert_eq!(stored.receipt_id, None);
-    assert_eq!(stored.rev, 1);
+    assert_eq!(stored.engine_version.as_deref(), Some("safety-0.1.0"));
+    assert_eq!(stored.knowledge_version.as_deref(), Some("kkg-1.0.0"));
+    assert_eq!(stored.snapshot_at, Some(declared));
+    assert_eq!(stored.rev, 2);
+    let stored_evaluation: Option<SafetyEvaluation> = stored
+        .evaluation
+        .clone()
+        .and_then(|value| serde_json::from_value(value).ok());
+    assert_eq!(
+        stored_evaluation.as_ref(),
+        Some(&evaluation_from(returned)?)
+    );
+
+    // The sealer was asked once: a sidecar failure, not a skipped seal. The
+    // unsealed row is not reused while a sealer is configured, so a retry
+    // attempts the seal again instead of presenting the old verdict as final.
+    assert_eq!(failing.received().len(), 1);
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(failing.received().len(), 1);
+    let retried = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(retried.rev, 3);
+    assert_eq!(retried.receipt_id, None);
 
     cleanup_account(&pool, &owner).await?;
     Ok(())
