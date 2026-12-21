@@ -8,11 +8,12 @@
 //! Deletion policy (PRIVACY.md is silent about legal retention, so the safest
 //! reading is implemented):
 //!
-//! - Account profile, recipes, the account's verified cooks, the caller's
-//!   shopping items and their reviews are hard-deleted. Recipes are deleted
-//!   explicitly (their owner foreign key does not cascade); verified cooks
-//!   cascade from the account row and from the recipe row, and reviews
-//!   cascade from the account row.
+//! - Account profile, recipes, the account's verified cooks and cook
+//!   sessions, the caller's shopping items and their reviews are
+//!   hard-deleted. Recipes are deleted explicitly (their owner foreign key
+//!   does not cascade); verified cooks cascade from the account row and from
+//!   the recipe row, cook sessions cascade from the account row and the
+//!   recipe row, and reviews cascade from the account row.
 //! - The AI credit ledger is an accounting record. It is kept, but its rows
 //!   are re-attributed to a fresh random tombstone identity, so the amounts
 //!   survive for legal retention while the link to the person does not.
@@ -51,6 +52,8 @@ pub struct DataExport {
     pub recipes: Vec<RecipeRecord>,
     /// Cooks the account made or that happened on its recipes.
     pub verified_cooks: Vec<VerifiedCookRecord>,
+    /// Cook Mode sessions the account persisted on the server.
+    pub cook_sessions: Vec<CookSessionRecord>,
     /// Shopping items the account added, including soft-deleted ones.
     pub shopping_items: Vec<ShoppingItemRecord>,
     /// Reviews the account published.
@@ -138,6 +141,33 @@ pub struct VerifiedCookRecord {
     pub feedback_present: bool,
     /// When it happened.
     pub cooked_at_epoch_s: i64,
+}
+
+/// One cook session of the account.
+#[derive(Debug, Clone, Serialize)]
+pub struct CookSessionRecord {
+    /// Session UUID.
+    pub id: String,
+    /// Recipe it cooks.
+    pub recipe_id: String,
+    /// 0-based current step.
+    pub step_index: i64,
+    /// Highest step reached.
+    pub furthest_step: i64,
+    /// Checked checklist indexes, integer-only.
+    pub checked_steps: Value,
+    /// Timer state in whole seconds, integer-only.
+    pub timers: Value,
+    /// When the cook opened it.
+    pub started_at_epoch_s: i64,
+    /// Last progress write.
+    pub updated_at_epoch_s: i64,
+    /// When the server accepted the completion.
+    pub completed_at_epoch_s: Option<i64>,
+    /// Whether feedback was recorded.
+    pub feedback_present: bool,
+    /// Feedback rating in centi-stars.
+    pub feedback_rating_centi: Option<i16>,
 }
 
 /// One shopping item added by the account.
@@ -275,6 +305,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
     };
     let recipes = load_recipes(pool, uid).await?;
     let verified_cooks = load_verified_cooks(pool, uid).await?;
+    let cook_sessions = load_cook_sessions(pool, uid).await?;
     let shopping_items = load_shopping_items(pool, uid).await?;
     let reviews = load_reviews(pool, uid).await?;
     let billing = load_billing(pool, uid).await?;
@@ -285,6 +316,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
         account,
         recipes,
         verified_cooks,
+        cook_sessions,
         shopping_items,
         reviews,
         billing,
@@ -369,6 +401,43 @@ async fn load_verified_cooks(
         });
     }
     Ok(cooks)
+}
+
+/// Every Cook Mode session the account persisted, oldest first.
+///
+/// Scoped to the account's own sessions: a session another identity ran on
+/// this account's recipe is not this account's data.
+async fn load_cook_sessions(pool: &PgPool, uid: &str) -> Result<Vec<CookSessionRecord>, AppError> {
+    let rows = sqlx::query(
+        "SELECT id::text AS id, recipe_id::text AS recipe_id, \
+         step_index::bigint AS step_index, furthest_step::bigint AS furthest_step, \
+         checked_steps, timers, \
+         EXTRACT(EPOCH FROM started_at)::bigint AS started_at_epoch_s, \
+         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_epoch_s, \
+         EXTRACT(EPOCH FROM completed_at)::bigint AS completed_at_epoch_s, \
+         feedback_present, feedback_rating_centi \
+         FROM cook_sessions WHERE uid = $1 ORDER BY started_at, id",
+    )
+    .bind(uid)
+    .fetch_all(pool)
+    .await?;
+    let mut sessions = Vec::with_capacity(rows.len());
+    for row in rows {
+        sessions.push(CookSessionRecord {
+            id: row.try_get("id")?,
+            recipe_id: row.try_get("recipe_id")?,
+            step_index: row.try_get("step_index")?,
+            furthest_step: row.try_get("furthest_step")?,
+            checked_steps: row.try_get("checked_steps")?,
+            timers: row.try_get("timers")?,
+            started_at_epoch_s: row.try_get("started_at_epoch_s")?,
+            updated_at_epoch_s: row.try_get("updated_at_epoch_s")?,
+            completed_at_epoch_s: row.try_get("completed_at_epoch_s")?,
+            feedback_present: row.try_get("feedback_present")?,
+            feedback_rating_centi: row.try_get("feedback_rating_centi")?,
+        });
+    }
+    Ok(sessions)
 }
 
 /// Lowercase hex of `bytes`.
@@ -527,10 +596,10 @@ pub async fn delete(pool: &PgPool, uid: &str) -> Result<DeleteOutcome, AppError>
             pseudonymized_ledger_entries: 0,
         });
     }
-    // Personal rows: verified_cooks cascade from the recipe row deleted here
-    // and from the account row deleted below; recipe_reviews cascade from the
-    // account row. Shopping items are re-attributed by hand because
-    // `added_by` has no foreign key.
+    // Personal rows: cook sessions and verified cooks cascade from the
+    // recipe row deleted here and from the account row deleted below;
+    // recipe_reviews cascade from the account row. Shopping items are
+    // re-attributed by hand because `added_by` has no foreign key.
     sqlx::query("DELETE FROM recipes WHERE owner_uid = $1")
         .bind(uid)
         .execute(&mut *tx)
@@ -591,6 +660,19 @@ mod tests {
             },
             recipes: Vec::new(),
             verified_cooks: Vec::new(),
+            cook_sessions: vec![super::CookSessionRecord {
+                id: "session-1".to_owned(),
+                recipe_id: "recipe-1".to_owned(),
+                step_index: 2,
+                furthest_step: 2,
+                checked_steps: serde_json::json!([0, 1]),
+                timers: serde_json::json!([]),
+                started_at_epoch_s: 1_600_000_000,
+                updated_at_epoch_s: 1_600_000_100,
+                completed_at_epoch_s: Some(1_600_000_200),
+                feedback_present: true,
+                feedback_rating_centi: Some(450),
+            }],
             shopping_items: Vec::new(),
             reviews: Vec::new(),
             billing: super::BillingRecord {
@@ -629,6 +711,12 @@ mod tests {
         // identity or an internal deduplication key.
         let text = json.to_string();
         assert!(text.contains("user-a"));
+        // Cook sessions are personal data and are exported with their
+        // integer-only progress.
+        assert_eq!(
+            json.pointer("/cook_sessions/0/step_index"),
+            Some(&serde_json::json!(2))
+        );
         assert!(!text.contains("idempotency"));
         assert!(!text.contains("password"));
         assert!(!text.contains("token"));

@@ -26,14 +26,20 @@ use std::sync::Arc;
 
 use leptos::prelude::{Callable, Callback};
 use sazn_proto::billing::{CheckoutCreated, CheckoutRequest, PortalCreated};
-use sazn_proto::{LiveVoiceToken, TtsRequest, TtsSpeech, VoiceSessionRequest};
+use sazn_proto::{
+    CookSessionFeedbackRequest, CookSessionProgressRequest, CookSessionTimer, LiveVoiceToken,
+    TimerPhase, TtsRequest, TtsSpeech, VoiceSessionRequest,
+};
 
 use crate::auth::{AuthTokenStore, SessionToken};
 use crate::components::billing::{
     BillingCallback, BillingClient, BillingError, BillingInterval, BillingOutcome,
 };
 use crate::cook::live_voice::{LiveTokenClient, LiveVoiceError, TokenCallback, TokenOutcome};
+use crate::cook::session::CookSession;
 use crate::cook::speak::{SpeechCallback, SpeechClient, SpeechError, SpeechOutcome};
+use crate::cook::store::{CookSync, CookSyncEvent};
+use crate::cook::timer::{CookTimer, TimerState};
 
 /// Path of the speech synthesis endpoint.
 pub const SPEECH_PATH: &str = "/api/tts/speech";
@@ -86,6 +92,26 @@ pub fn bearer_of(store: &dyn AuthTokenStore) -> Option<Bearer> {
     store.load().as_ref().map(Bearer::new)
 }
 
+/// HTTP method of a transport request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpMethod {
+    /// Create or submit (`POST`).
+    Post,
+    /// Replace (`PUT`).
+    Put,
+}
+
+impl HttpMethod {
+    /// Token sent on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Post => "POST",
+            Self::Put => "PUT",
+        }
+    }
+}
+
 /// One request as described before any browser call.
 ///
 /// [`fmt::Debug`] prints the URL only: the body carries user text and the
@@ -94,6 +120,8 @@ pub fn bearer_of(store: &dyn AuthTokenStore) -> Option<Bearer> {
 pub struct TransportRequest {
     /// Absolute request URL.
     pub url: String,
+    /// HTTP method.
+    pub method: HttpMethod,
     /// JSON body, when the endpoint takes one.
     pub body: Option<String>,
     /// Session credential, when the tab is signed in.
@@ -104,6 +132,7 @@ impl fmt::Debug for TransportRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TransportRequest")
             .field("url", &self.url)
+            .field("method", &self.method)
             .field("body", &self.body.as_ref().map(|_| "<redacted>"))
             .field("bearer", &self.bearer)
             .finish()
@@ -120,6 +149,7 @@ pub fn speech_request(
     let body = serde_json::to_string(request).ok()?;
     Some(TransportRequest {
         url: endpoint_url(base_url, SPEECH_PATH),
+        method: HttpMethod::Post,
         body: Some(body),
         bearer,
     })
@@ -135,6 +165,7 @@ pub fn live_token_request(
     let body = serde_json::to_string(request).ok()?;
     Some(TransportRequest {
         url: endpoint_url(base_url, LIVE_TOKEN_PATH),
+        method: HttpMethod::Post,
         body: Some(body),
         bearer,
     })
@@ -150,6 +181,7 @@ pub fn checkout_request(
     let body = serde_json::to_string(request).ok()?;
     Some(TransportRequest {
         url: endpoint_url(base_url, CHECKOUT_PATH),
+        method: HttpMethod::Post,
         body: Some(body),
         bearer,
     })
@@ -160,6 +192,105 @@ pub fn checkout_request(
 pub fn portal_request(base_url: &str, bearer: Option<Bearer>) -> TransportRequest {
     TransportRequest {
         url: endpoint_url(base_url, PORTAL_PATH),
+        method: HttpMethod::Post,
+        body: None,
+        bearer,
+    }
+}
+
+/// Path of the cook-session endpoints.
+pub const COOK_SESSIONS_PATH: &str = "/api/cook-sessions";
+
+/// Checked checklist indexes of `session`, as the server stores them.
+fn checked_steps(session: &CookSession) -> Vec<u32> {
+    session
+        .checked
+        .iter()
+        .enumerate()
+        .filter(|(_, flag)| **flag)
+        .filter_map(|(index, _)| u32::try_from(index).ok())
+        .collect()
+}
+
+impl From<&CookTimer> for CookSessionTimer {
+    fn from(timer: &CookTimer) -> Self {
+        Self {
+            id: timer.id,
+            step_index: timer.step_index,
+            duration_s: timer.duration_s,
+            paused_remaining_s: timer.paused_remaining_s,
+            ends_at_epoch_s: timer.ends_at_epoch_s,
+            state: match timer.state {
+                TimerState::Paused => TimerPhase::Paused,
+                TimerState::Running => TimerPhase::Running,
+                TimerState::Finished => TimerPhase::Finished,
+            },
+        }
+    }
+}
+
+/// Request mirroring the progress of `session`.
+///
+/// `None` when the session carries no server recipe reference (the id spaces
+/// have not converged) or when the body cannot serialize.
+#[must_use]
+pub fn cook_progress_request(
+    base_url: &str,
+    bearer: Option<Bearer>,
+    session: &CookSession,
+) -> Option<TransportRequest> {
+    let recipe_ref = session.recipe_ref.as_deref()?;
+    let request = CookSessionProgressRequest {
+        step_index: session.step,
+        checked_steps: checked_steps(session),
+        timers: session.timers.iter().map(CookSessionTimer::from).collect(),
+    };
+    let body = serde_json::to_string(&request).ok()?;
+    Some(TransportRequest {
+        url: endpoint_url(
+            base_url,
+            &format!("{COOK_SESSIONS_PATH}/{recipe_ref}/progress"),
+        ),
+        method: HttpMethod::Put,
+        body: Some(body),
+        bearer,
+    })
+}
+
+/// Request recording the feedback of a cook, `None` when the body cannot
+/// serialize.
+#[must_use]
+pub fn cook_feedback_request(
+    base_url: &str,
+    bearer: Option<Bearer>,
+    recipe_ref: &str,
+    rating_centi: u16,
+) -> Option<TransportRequest> {
+    let body = serde_json::to_string(&CookSessionFeedbackRequest { rating_centi }).ok()?;
+    Some(TransportRequest {
+        url: endpoint_url(
+            base_url,
+            &format!("{COOK_SESSIONS_PATH}/{recipe_ref}/feedback"),
+        ),
+        method: HttpMethod::Post,
+        body: Some(body),
+        bearer,
+    })
+}
+
+/// Request completing the cook of `recipe_ref`: the endpoint takes no body.
+#[must_use]
+pub fn cook_complete_request(
+    base_url: &str,
+    bearer: Option<Bearer>,
+    recipe_ref: &str,
+) -> TransportRequest {
+    TransportRequest {
+        url: endpoint_url(
+            base_url,
+            &format!("{COOK_SESSIONS_PATH}/{recipe_ref}/complete"),
+        ),
+        method: HttpMethod::Post,
         body: None,
         bearer,
     }
@@ -314,6 +445,45 @@ impl BillingClient for HttpTransports {
     }
 }
 
+impl CookSync for HttpTransports {
+    fn send(&self, event: CookSyncEvent) {
+        let sent = match &event {
+            CookSyncEvent::Progress { session, .. } => {
+                cook_progress_request(&self.base_url, self.bearer(), session)
+            }
+            CookSyncEvent::Feedback {
+                recipe_ref,
+                rating_centi,
+            } => cook_feedback_request(&self.base_url, self.bearer(), recipe_ref, *rating_centi),
+            CookSyncEvent::Completed { recipe_ref, .. } => Some(cook_complete_request(
+                &self.base_url,
+                self.bearer(),
+                recipe_ref,
+            )),
+        };
+        send_silent(sent);
+    }
+}
+
+/// Sends `request` without waiting for the answer.
+///
+/// Cook Mode never blocks on the network (RS-08): the mirror is best-effort,
+/// the local store already holds the session, so a failed send is silent.
+fn send_silent(request: Option<TransportRequest>) {
+    #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
+    {
+        if let Some(request) = request {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = http::send(&request).await;
+            });
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", feature = "hydrate")))]
+    {
+        let _ = request;
+    }
+}
+
 /// Sends `request` and delivers `map`'s answer to `done`.
 ///
 /// In the browser the fetch runs on the local executor and `done` runs when
@@ -360,7 +530,7 @@ mod http {
     pub async fn send(request: &TransportRequest) -> Option<(u16, String)> {
         let window = web_sys::window()?;
         let init = RequestInit::new();
-        init.set_method("POST");
+        init.set_method(request.method.as_str());
         // Cross-origin only in development (the API may live on its own
         // port); same-origin requests are not subject to CORS checks.
         init.set_mode(RequestMode::Cors);
@@ -395,19 +565,25 @@ mod tests {
     use sazn_proto::{LiveVoiceToken, TtsRequest, TtsSpeech, VoiceSessionRequest};
 
     use super::{
-        bearer_of, checkout_outcome, checkout_request, endpoint_url, live_token_request,
+        bearer_of, checkout_outcome, checkout_request, cook_complete_request,
+        cook_feedback_request, cook_progress_request, endpoint_url, live_token_request,
         portal_outcome, portal_request, speech_outcome, speech_request, token_outcome, Bearer,
-        HttpTransports,
+        HttpMethod, HttpTransports,
     };
     use crate::auth::{AuthTokenStore, MemoryAuthTokenStore, SessionToken};
     use crate::components::billing::{
         BillingClient, BillingError, BillingInterval, BillingOutcome,
     };
     use crate::cook::live_voice::{LiveTokenClient, LiveVoiceError, TokenOutcome};
+    use crate::cook::session::CookSession;
     use crate::cook::speak::{SpeechClient, SpeechError, SpeechOutcome};
+    use crate::cook::store::CookSync;
+    use sazn_core::ids::RecipeId;
+    use sazn_proto::Step;
 
     const BASE: &str = "http://127.0.0.1:3000";
     const TOKEN: &str = "jwt-header.payload.signature";
+    const RECIPE_REF: &str = "8f14e45f-ceea-467f-8d1a-1b2c3d4e5f60";
 
     fn session() -> Arc<dyn AuthTokenStore> {
         let store = MemoryAuthTokenStore::new();
@@ -596,6 +772,66 @@ mod tests {
             portal_outcome(200, "{ not json"),
             BillingOutcome::Failed(BillingError::InvalidResponse)
         );
+    }
+
+    #[test]
+    fn cook_session_requests_match_the_server_routes() {
+        let steps = vec![Step {
+            text: "Cuece".into(),
+            timer: Some(Seconds::new(300)),
+            temperature: None,
+        }];
+        let mut session = CookSession::start(RecipeId(7), "Sopa".into(), 4, &steps, 3, 1_000);
+        // Without a server recipe reference nothing is mirrored: the id
+        // spaces have not converged.
+        assert_eq!(cook_progress_request(BASE, bearer(), &session), None);
+
+        session.set_recipe_ref(RECIPE_REF);
+        session.toggle_checked(1);
+        session.toggle_timer(0, 2_000);
+        let Some(progress) = cook_progress_request(BASE, bearer(), &session) else {
+            return;
+        };
+        assert_eq!(
+            progress.url,
+            format!("http://127.0.0.1:3000/api/cook-sessions/{RECIPE_REF}/progress")
+        );
+        assert_eq!(progress.method, HttpMethod::Put);
+        let body = progress.body.as_deref().unwrap_or_default();
+        // Integer-only wire (RS-04), with the absolute timer instant.
+        assert!(!body.contains('.'), "{body}");
+        assert!(body.contains("\"checked_steps\":[1]"), "{body}");
+        assert!(body.contains("\"step_index\":0"), "{body}");
+        assert!(body.contains("\"ends_at_epoch_s\":2300"), "{body}");
+        assert!(body.contains("\"state\":\"running\""), "{body}");
+
+        let Some(feedback) = cook_feedback_request(BASE, bearer(), RECIPE_REF, 450) else {
+            return;
+        };
+        assert_eq!(
+            feedback.url,
+            format!("http://127.0.0.1:3000/api/cook-sessions/{RECIPE_REF}/feedback")
+        );
+        assert_eq!(feedback.body.as_deref(), Some("{\"rating_centi\":450}"));
+        let complete = cook_complete_request(BASE, bearer(), RECIPE_REF);
+        assert_eq!(
+            complete.url,
+            format!("http://127.0.0.1:3000/api/cook-sessions/{RECIPE_REF}/complete")
+        );
+        assert_eq!(complete.method, HttpMethod::Post);
+        assert_eq!(complete.body, None);
+    }
+
+    #[test]
+    fn outside_the_browser_cook_sync_sends_nothing() {
+        Owner::new().with(|| {
+            let transports = HttpTransports::with_base_url(BASE, session());
+            // Silent by contract: the local store already holds the session.
+            transports.send(crate::cook::store::CookSyncEvent::Feedback {
+                recipe_ref: RECIPE_REF.to_owned(),
+                rating_centi: 450,
+            });
+        });
     }
 
     #[test]

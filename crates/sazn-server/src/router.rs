@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::http::header::HeaderName;
 use axum::http::Request;
 use axum::middleware;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::request_id::{
@@ -60,6 +60,19 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/voice/live-token", post(handlers::voice_live_token))
         .route("/api/tts/speech", post(handlers::tts_speech))
         .route("/api/reviews", post(crate::reviews::create_review))
+        .route("/api/cook-sessions", post(crate::cook_sessions::start))
+        .route(
+            "/api/cook-sessions/{recipe_id}/progress",
+            put(crate::cook_sessions::update_progress),
+        )
+        .route(
+            "/api/cook-sessions/{recipe_id}/feedback",
+            post(crate::cook_sessions::submit_feedback),
+        )
+        .route(
+            "/api/cook-sessions/{recipe_id}/complete",
+            post(crate::cook_sessions::complete),
+        )
         .route(
             "/api/verified-cooks",
             post(crate::verified_cooks::create_verified_cook),
@@ -852,6 +865,67 @@ mod tests {
             .body(Body::from("recipe_id=42"))?;
         let response = send(&mut app, bearer(plain)).await;
         assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cook_session_routes_require_auth_and_reach_the_database() -> Result<(), Box<dyn Error>>
+    {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let start_body = format!("{{\"recipe_id\":\"{LIST_ID}\"}}");
+        // No token: a problem document, never an anonymous session.
+        let response = send(&mut app, post_json("/api/cook-sessions", &start_body)?).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            header(&response, header::CONTENT_TYPE),
+            "application/problem+json"
+        );
+        // With a token: authenticated, so the database is the only blocker.
+        let response = send(
+            &mut app,
+            bearer(post_json("/api/cook-sessions", &start_body)?),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let progress_body = "{\"step_index\":1}";
+        for (method, path, body) in [
+            (
+                "PUT",
+                format!("/api/cook-sessions/{LIST_ID}/progress"),
+                progress_body,
+            ),
+            (
+                "POST",
+                format!("/api/cook-sessions/{LIST_ID}/feedback"),
+                "{\"rating_centi\":450}",
+            ),
+            ("POST", format!("/api/cook-sessions/{LIST_ID}/complete"), ""),
+        ] {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header(header::AUTHORIZATION, "Bearer test-token");
+            if !body.is_empty() {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+            }
+            let response = send(&mut app, builder.body(Body::from(body.to_owned()))?).await;
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        }
+
+        // A reference that is not a UUID is rejected before the database.
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/cook-sessions/not-a-uuid/progress")
+            .header(header::AUTHORIZATION, "Bearer test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(progress_body))?;
+        let response = send(&mut app, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         Ok(())
     }
 

@@ -26,7 +26,7 @@ pub use speak::{
     play_speech, speak, speak_step, stop_speaking, FakeSpeechClient, SpeakRoute, SpeakState,
     SpeechClient, SpeechError, SpeechOutcome,
 };
-pub use store::{CookSessionStore, MemoryCookStore};
+pub use store::{CookSessionStore, CookSync, CookSyncEvent, MemoryCookStore, RemoteCookStore};
 pub use timer::{CookTimer, TimerState};
 pub use voice::{
     apply_command, parse_command, start_recognition, stop_recognition, VoiceBarState, VoiceCommand,
