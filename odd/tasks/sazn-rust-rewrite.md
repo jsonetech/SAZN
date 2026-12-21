@@ -41,6 +41,8 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T20 - R19: remaining minor seams - RS-12 wasm re-audit after R14-R18, signed OIDC golden token test, `/login` documented as deploy configuration.
 - [x] T21 - R20: final closure round (probes, launch-checklist contrast, report; no code changes).
 - [x] T22 - R21: external-review fixes - `nexus-acp` git pin (ADR-0006 update, `allow-git` in deny.toml) and server-side Verified Cook gate (0004 migration, `POST /api/verified-cooks`, 403 on reviews without a verified cook); committed 6986914 on `feat/verified-cook-server-gate`.
+- [x] T23 - R22: server-side cook session persistence (0005 migration, cook session endpoints, Verified Cook derived from the persisted session); committed 4365a47, merged as PR #3.
+- [x] T24 - R23: household/member model on the server (0006 migration, households endpoints, membership-verified cooks, ADR-0019); branch `feat/household-members`.
 
 ## Route per task
 | Task | Route | Trigger evidence |
@@ -84,4 +86,4 @@ Every task closes only when its phase gate passes:
 - 2026-12-21: T22 (R21) done after an external review: `nexus-acp` switched from the machine-local path to the git pin (rev 8b11b467d1cb; ADR-0006 updated; `allow-git` in deny.toml, ADR-0016) and the Verified Cook gate moved to the server (0004 migration links `verified_cooks` to the account; `POST /api/reviews` requires a server-verified cook else 403 `VERIFIED_COOK_REQUIRED`; `POST /api/verified-cooks` records it after ownership and all-members-SAFE checks; `RecipeDetail.review` exposes eligibility; ADR-0017); 594 workspace tests + 12/12 DB tests; `ci: OK`; committed 6986914 on `feat/verified-cook-server-gate`.
 
 ## Next step
-Push/PR of `feat/verified-cook-server-gate` when the user asks; remaining items are product decisions and blocked-by-network seams (see docs/STATE.md).
+T23/T24 - R22/R23: cook-session persistence (committed 4365a47, PR #3) and household/member model (ADR-0019, branch `feat/household-members`) done; next: push/PR of `feat/household-members` when the user asks; remaining items are product decisions and blocked-by-network seams (see docs/STATE.md).

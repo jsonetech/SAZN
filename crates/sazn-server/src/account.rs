@@ -14,6 +14,10 @@
 //!   does not cascade); verified cooks cascade from the account row and from
 //!   the recipe row, cook sessions cascade from the account row and the
 //!   recipe row, and reviews cascade from the account row.
+//! - Household membership is resolved before the account row goes: an owned
+//!   household passes to its earliest remaining member, or is deleted when
+//!   nobody is left in it, and a member simply leaves. Erasure is never
+//!   refused for household reasons (see [`crate::households`]).
 //! - The AI credit ledger is an accounting record. It is kept, but its rows
 //!   are re-attributed to a fresh random tombstone identity, so the amounts
 //!   survive for legal retention while the link to the person does not.
@@ -48,6 +52,8 @@ pub struct DataExport {
     pub generated_at_epoch_s: i64,
     /// The account profile itself.
     pub account: AccountProfile,
+    /// Household membership of the account, with the members it owns.
+    pub households: Vec<HouseholdRecord>,
     /// Every recipe owned by the account, including soft-deleted ones.
     pub recipes: Vec<RecipeRecord>,
     /// Cooks the account made or that happened on its recipes.
@@ -81,6 +87,32 @@ pub struct AccountProfile {
     pub entitlement_expires_at_epoch_s: Option<i64>,
     /// Account creation instant.
     pub created_at_epoch_s: i64,
+}
+
+/// One household the account belongs to.
+#[derive(Debug, Clone, Serialize)]
+pub struct HouseholdRecord {
+    /// Household UUID.
+    pub id: String,
+    /// The account's role in it (`owner` or `member`).
+    pub role: String,
+    /// When the account joined, seconds since the Unix epoch.
+    pub joined_at_epoch_s: i64,
+    /// Members of the household, listed only for a household the account
+    /// owns: an owner administers them, while a member's export does not
+    /// carry other people's identities.
+    pub members: Vec<HouseholdMemberRecord>,
+}
+
+/// One member of an owned household.
+#[derive(Debug, Clone, Serialize)]
+pub struct HouseholdMemberRecord {
+    /// Account identifier (OIDC subject).
+    pub uid: String,
+    /// `owner` or `member`.
+    pub role: String,
+    /// When the account joined, seconds since the Unix epoch.
+    pub joined_at_epoch_s: i64,
 }
 
 /// One recipe owned by the account.
@@ -304,6 +336,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
         created_at_epoch_s: account_row.try_get("created_at_epoch_s")?,
     };
     let recipes = load_recipes(pool, uid).await?;
+    let households = load_households(pool, uid).await?;
     let verified_cooks = load_verified_cooks(pool, uid).await?;
     let cook_sessions = load_cook_sessions(pool, uid).await?;
     let shopping_items = load_shopping_items(pool, uid).await?;
@@ -314,6 +347,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
         schema_version: EXPORT_SCHEMA_VERSION,
         generated_at_epoch_s: Utc::now().timestamp(),
         account,
+        households,
         recipes,
         verified_cooks,
         cook_sessions,
@@ -364,6 +398,62 @@ async fn load_recipes(pool: &PgPool, uid: &str) -> Result<Vec<RecipeRecord>, App
         });
     }
     Ok(recipes)
+}
+
+/// Every household `uid` belongs to, ordered by household id, with the member
+/// list of the ones it owns.
+async fn load_households(pool: &PgPool, uid: &str) -> Result<Vec<HouseholdRecord>, AppError> {
+    let rows = sqlx::query(
+        "SELECT h.id, m.role, \
+         EXTRACT(EPOCH FROM m.created_at)::bigint AS joined_at_epoch_s, \
+         (h.owner_uid = $1) AS owned \
+         FROM household_members m JOIN households h ON h.id = m.household_id \
+         WHERE m.uid = $1 ORDER BY h.id",
+    )
+    .bind(uid)
+    .fetch_all(pool)
+    .await?;
+    let mut households = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.try_get("id")?;
+        let owned: bool = row.try_get("owned")?;
+        let members = if owned {
+            load_household_members(pool, id).await?
+        } else {
+            Vec::new()
+        };
+        households.push(HouseholdRecord {
+            id: id.to_string(),
+            role: row.try_get("role")?,
+            joined_at_epoch_s: row.try_get("joined_at_epoch_s")?,
+            members,
+        });
+    }
+    Ok(households)
+}
+
+/// Members of one household, owner first.
+async fn load_household_members(
+    pool: &PgPool,
+    household_id: Uuid,
+) -> Result<Vec<HouseholdMemberRecord>, AppError> {
+    let rows = sqlx::query(
+        "SELECT uid, role, EXTRACT(EPOCH FROM created_at)::bigint AS joined_at_epoch_s \
+         FROM household_members WHERE household_id = $1 \
+         ORDER BY role = 'owner' DESC, created_at, uid",
+    )
+    .bind(household_id)
+    .fetch_all(pool)
+    .await?;
+    let mut members = Vec::with_capacity(rows.len());
+    for row in rows {
+        members.push(HouseholdMemberRecord {
+            uid: row.try_get("uid")?,
+            role: row.try_get("role")?,
+            joined_at_epoch_s: row.try_get("joined_at_epoch_s")?,
+        });
+    }
+    Ok(members)
 }
 
 /// Every verified cook the account made (`uid`) or that happened on one of its
@@ -596,6 +686,51 @@ pub async fn delete(pool: &PgPool, uid: &str) -> Result<DeleteOutcome, AppError>
             pseudonymized_ledger_entries: 0,
         });
     }
+    // Households survive their owner: ownership passes to the earliest
+    // remaining member, and a household nobody is left in is deleted. The
+    // departing owner's own membership row goes first so the single owner row
+    // can move. A plain member's membership row cascades with the account row
+    // deleted below.
+    let successors = sqlx::query(
+        "SELECT h.id, m.uid FROM households h \
+         JOIN LATERAL ( \
+           SELECT uid FROM household_members \
+           WHERE household_id = h.id AND uid <> $1 \
+           ORDER BY created_at, uid LIMIT 1 \
+         ) m ON true \
+         WHERE h.owner_uid = $1",
+    )
+    .bind(uid)
+    .fetch_all(&mut *tx)
+    .await?;
+    for row in successors {
+        let household_id: Uuid = row.try_get("id")?;
+        let heir: String = row.try_get("uid")?;
+        sqlx::query("DELETE FROM household_members WHERE household_id = $1 AND uid = $2")
+            .bind(household_id)
+            .bind(uid)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE households SET owner_uid = $2 WHERE id = $1")
+            .bind(household_id)
+            .bind(&heir)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE household_members SET role = 'owner' \
+             WHERE household_id = $1 AND uid = $2",
+        )
+        .bind(household_id)
+        .bind(&heir)
+        .execute(&mut *tx)
+        .await?;
+    }
+    // Households left without members are deleted; their recipes detach
+    // (`household_id = NULL`), which makes Verified Cooks fail closed.
+    sqlx::query("DELETE FROM households WHERE owner_uid = $1")
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
     // Personal rows: cook sessions and verified cooks cascade from the
     // recipe row deleted here and from the account row deleted below;
     // recipe_reviews cascade from the account row. Shopping items are
@@ -659,6 +794,7 @@ mod tests {
                 created_at_epoch_s: 1_600_000_000,
             },
             recipes: Vec::new(),
+            households: Vec::new(),
             verified_cooks: Vec::new(),
             cook_sessions: vec![super::CookSessionRecord {
                 id: "session-1".to_owned(),
