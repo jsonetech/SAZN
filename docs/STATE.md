@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: revisión externa aplicada (nexus-acp por pin de git + gate de Verified Cook en servidor) en `feat/verified-cook-server-gate` | Última verificación: 2026-12-21
+- Fase actual: revisión externa 2 aplicada (sesión de cocina persistida en servidor) en `feat/cook-session-persistence` | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -23,15 +23,16 @@
   - R18: slices menores - transportes HTTP wasm en `sazn-web::transport` (fetch vía web-sys para TTS/voz/billing, bearer redactado) y `POST /api/reviews` en `sazn-server` (OIDC, form o JSON, upsert por cuenta+receta, export GDPR y cascade); 581 tests del workspace (9/9 DB contra Postgres local)
   - R19: slices menores - re-auditoría WASM RS-12 tras R14-R18 (257,544 B gzip, sin marcadores del KKG), test de token OIDC firmado válido (RS256 contra JWKS fake: acepta válido, rechaza clave ajena, expirado, issuer y audience incorrectos) y módulo `auth` que documenta `/login` como config de deploy; 586 tests del workspace
   - Revisión externa (2026-12-21): `nexus-acp` por pin de git (rev `8b11b467d1cb`, `allow-git` en `deny.toml`, ADR-0006/0016) y Verified Cook como hecho del servidor (`POST /api/reviews` 403 sin cook verificado, `POST /api/verified-cooks`, elegibilidad en `RecipeDetail.review`, ADR-0017); 594 tests del workspace (12/12 DB contra Postgres local)
+  - Revisión externa 2 (2026-12-21): sesión de cocina persistida en el servidor (`0005_cook_sessions.sql`; endpoints OIDC de progreso/feedback/cierre en `sazn-server::cook_sessions`; `POST /api/verified-cooks` deriva `completed`/`feedback_present` de la sesión persistida, anti-replay por `cook_session_id`; `sazn-web` con `RemoteCookStore` + `CookSync` no bloqueante); 16/16 tests DB contra Postgres local (ADR-0018)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de `feat/verified-cook-server-gate`; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de `feat/cook-session-persistence`; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0017
+  - ADR-0001 … ADR-0018
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
@@ -46,4 +47,4 @@
   - R16: Stripe live nunca llamado (solo fake transport); precios/price IDs, período de gracia (hoy solo active/trialing dan Plus), nombres de rutas y URLs de redirect son decisiones de producto abiertas; impuestos/facturas/dunning son trabajo operativo fuera del repo
   - R17: socket Live API del proveedor no implementado (protocolo no documentado en el repo; solo máquina de estados y cliente de token tras traits); ruta `/login` OIDC y siembra de sesión son configuración de deploy
   - R18: E2E de navegador del fetch real y del formulario de review sin JS no ejecutables acá; rexie/IndexedDB sigue bloqueado por falta del crate
-  - Verified Cook: `completed`/`feedback_present` siguen siendo afirmaciones del cliente (Cook Mode offline, sin sesión de cocción en el servidor); membresía del hogar no modelada (solo el dueño registra cooks); referencia de review = UUID de receta hasta converger ids (ADR-0017)
+  - Verified Cook: `completed`/`feedback_present` derivan de la sesión persistida (ADR-0018), pero el mirror web no envía nada hasta que converjan los ids de receta (referencia = UUID de receta); membresía del hogar no modelada (solo el dueño registra cooks); E2E de navegador del mirror pendiente

@@ -56,6 +56,14 @@ pub enum AppError {
         /// Safe explanation.
         detail: String,
     },
+    /// The request is valid but conflicts with the current state.
+    #[error("conflict: {detail}")]
+    Conflict {
+        /// Stable machine-readable code (e.g. `COOK_NOT_COMPLETE`).
+        code: &'static str,
+        /// Safe explanation.
+        detail: String,
+    },
     /// The addressed resource does not exist.
     #[error("not found")]
     NotFound,
@@ -123,6 +131,7 @@ impl AppError {
             Self::BadRequest { .. } | Self::SsrfBlocked(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized { .. } => StatusCode::UNAUTHORIZED,
             Self::Forbidden { .. } => StatusCode::FORBIDDEN,
+            Self::Conflict { .. } => StatusCode::CONFLICT,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType { .. } => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -192,7 +201,7 @@ impl AppError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::BadRequest { .. } => "BAD_REQUEST",
-            Self::Forbidden { code, .. } => code,
+            Self::Forbidden { code, .. } | Self::Conflict { code, .. } => code,
             Self::NotFound => "NOT_FOUND",
             Self::PayloadTooLarge { .. } => "PAYLOAD_TOO_LARGE",
             Self::UnsupportedMediaType { .. } => "UNSUPPORTED_MEDIA_TYPE",
@@ -218,6 +227,7 @@ impl AppError {
             StatusCode::BAD_REQUEST => "Bad Request",
             StatusCode::UNAUTHORIZED => "Unauthorized",
             StatusCode::FORBIDDEN => "Forbidden",
+            StatusCode::CONFLICT => "Conflict",
             StatusCode::NOT_FOUND => "Not Found",
             StatusCode::PAYLOAD_TOO_LARGE => "Payload Too Large",
             StatusCode::UNPROCESSABLE_ENTITY => "Unprocessable Entity",
@@ -238,6 +248,7 @@ impl AppError {
             Self::BadRequest { detail }
             | Self::Unauthorized { detail }
             | Self::Forbidden { detail, .. }
+            | Self::Conflict { detail, .. }
             | Self::UnsupportedMediaType { detail }
             | Self::ServiceUnavailable { detail } => Some(detail.clone()),
             Self::SsrfBlocked(error) => Some(error.to_string()),

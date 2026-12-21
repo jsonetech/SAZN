@@ -11,12 +11,17 @@
 extern crate alloc;
 
 pub mod billing;
+pub mod cook;
 pub mod recipe;
 pub mod safety;
 pub mod tts;
 pub mod voice;
 
 pub use billing::{CheckoutCreated, CheckoutRequest, PortalCreated};
+pub use cook::{
+    CookSessionFeedbackRequest, CookSessionProgressRequest, CookSessionStartRequest,
+    CookSessionTimer, CookSessionView, TimerPhase,
+};
 pub use recipe::{
     Difficulty, HouseholdSafety, Ingredient, RecipeDetail, RecipeId, RecipeMetadata, RecipeSummary,
     Review, ReviewDraft, ReviewEligibility, ReviewSummary, ScalingHint, Step,

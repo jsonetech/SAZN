@@ -39,6 +39,10 @@ pub struct CookSession {
     pub checked: Vec<bool>,
     /// Timers, running concurrently.
     pub timers: Vec<CookTimer>,
+    /// Server recipe reference (UUID text) when the page that started the
+    /// cook knew it. `sazn-core`'s numeric id has not converged with the
+    /// server id yet, so it is absent otherwise and the cook stays local.
+    pub recipe_ref: Option<String>,
     /// Last local write, seconds since the Unix epoch.
     pub updated_at_epoch_s: i64,
 }
@@ -71,8 +75,15 @@ impl CookSession {
             text_size_px: TEXT_SIZE_DEFAULT_PX,
             checked: vec![false; ingredient_count],
             timers,
+            recipe_ref: None,
             updated_at_epoch_s: now_epoch_s,
         }
+    }
+
+    /// Records the server recipe reference so the cook can be mirrored to
+    /// `POST /api/cook-sessions`.
+    pub fn set_recipe_ref(&mut self, reference: impl Into<String>) {
+        self.recipe_ref = Some(reference.into());
     }
 
     /// Number of timers in the session.

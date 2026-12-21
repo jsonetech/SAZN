@@ -64,7 +64,7 @@ anyhow           = { version = "1" }
 cargo_metadata   = { version = "0.23" }
 
 # --- Tipos compartidos con NexusZT ---
-# ADR-0006 (resuelto): copia local del workspace NexusZT en esta máquina
+# ADR-0006 (resuelto): pin de git al workspace NexusZT (rev verificado al compilar)
 # (v0.1.0, Apache-2.0). El path es específico de esta máquina; cualquier otro
 # entorno debe fijar su propia copia. `version` es obligatoria: deny.toml
 # prohíbe requisitos wildcard.

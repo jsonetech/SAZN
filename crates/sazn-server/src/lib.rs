@@ -9,6 +9,7 @@ pub mod ai;
 pub mod auth;
 pub mod billing;
 pub mod config;
+pub mod cook_sessions;
 pub mod credits;
 pub mod db;
 pub mod error;

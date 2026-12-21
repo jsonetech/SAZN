@@ -8,6 +8,9 @@
 //! What the server checks when it records one:
 //!
 //! - the caller owns the recipe and the recipe is not soft-deleted;
+//! - the cook session named by the request belongs to the caller, matches the
+//!   recipe, and is completed with feedback (both read from the stored
+//!   session, never from the request body);
 //! - the recipe belongs to a household (`recipes.household_id`): it is stored
 //!   as a hash, never as the id in clear;
 //! - the stored safety evaluation exists and every member is `SAFE`
@@ -16,9 +19,6 @@
 //!
 //! What it cannot check yet, and why (documented, never silently trusted):
 //!
-//! - `completed`: Cook Mode runs offline in the client and no cook session is
-//!   persisted server-side, so completion is a client assertion.
-//! - `feedback_present`: feedback is collected in the client.
 //! - household membership: there is no household/member table, so the
 //!   recorded reference is the recipe's household and the caller's membership
 //!   in it cannot be verified. Only the recipe owner may record a cook until
@@ -26,6 +26,9 @@
 //!
 //! The account link is what the server does own: a cook always belongs to the
 //! authenticated caller, and the review gate only trusts rows of the caller.
+//! The `completed` and `feedback_present` facts come from the caller's
+//! persisted cook session ([`crate::cook_sessions`], migration 0005), the same
+//! move that made the safety verdict and the review gate server facts.
 
 use std::sync::Arc;
 
@@ -55,20 +58,29 @@ pub const HOUSEHOLD_REQUIRED: &str = "HOUSEHOLD_REQUIRED";
 /// missing or not all-`SAFE`.
 pub const SAFETY_NOT_VERIFIED: &str = "SAFETY_NOT_VERIFIED";
 
+/// Machine-readable code of a cook refused because its session is not
+/// completed with feedback.
+pub const COOK_NOT_VERIFIED: &str = "COOK_NOT_VERIFIED";
+
+/// Machine-readable code of a cook refused because its session was already
+/// attested.
+pub const COOK_ALREADY_ATTESTED: &str = "COOK_ALREADY_ATTESTED";
+
 /// Domain separator of the household reference hash.
 const HOUSEHOLD_REF_DOMAIN: &[u8] = b"sazn.household_ref.v1";
 
-/// What the client asserts when recording a cook.
+/// What the client sends when recording a cook.
+///
+/// It cannot claim anything: `completed` and `feedback_present` are read from
+/// the named cook session, and the safety verdict from the stored evaluation.
 #[derive(Debug, Clone, Deserialize)]
 pub struct VerifiedCookRequest {
     /// Recipe that was cooked.
     pub recipe_id: Uuid,
+    /// Persisted cook session the facts come from.
+    pub cook_session_id: Uuid,
     /// Post-cook rating in centi-stars (`100` = one star, `500` = five).
     pub rating_centi: u16,
-    /// The cook finished (client assertion, see the module docs).
-    pub completed: bool,
-    /// The household left feedback (client assertion).
-    pub feedback_present: bool,
 }
 
 /// Confirmation of one recorded cook.
@@ -132,11 +144,12 @@ pub async fn review_eligibility(
 ///
 /// # Errors
 ///
-/// Returns `400` for a malformed body, a rating out of range or a cook that
-/// does not claim completion and feedback; `401` without a valid token; `403`
-/// when the recipe has no household or its evaluation is not all-`SAFE`;
-/// `404` when the account or the caller's recipe does not exist; and `503`
-/// when Postgres is unreachable.
+/// Returns `400` for a malformed body or a rating out of range; `401` without
+/// a valid token; `403` when the recipe has no household or its evaluation is
+/// not all-`SAFE`; `404` when the account, the caller's recipe or the
+/// caller's cook session does not exist; `409` when the session is not
+/// completed with feedback or was already attested; and `503` when Postgres
+/// is unreachable.
 pub async fn create_verified_cook(
     State(state): State<Arc<AppState>>,
     AuthUser { subject }: AuthUser,
@@ -158,11 +171,13 @@ pub async fn create_verified_cook(
 ///
 /// # Errors
 ///
-/// Returns [`AppError::BadRequest`] for a rating out of range or a cook that
-/// does not claim completion and feedback, [`AppError::Forbidden`] when the
-/// server cannot verify the household or the all-`SAFE` evaluation,
-/// [`AppError::NotFound`] when the account or the caller's recipe does not
-/// exist, and [`AppError::Database`] when Postgres fails.
+/// Returns [`AppError::BadRequest`] for a rating out of range,
+/// [`AppError::Conflict`] when the named cook session is not completed with
+/// feedback or was already attested, [`AppError::Forbidden`] when the server
+/// cannot verify the household or the all-`SAFE` evaluation,
+/// [`AppError::NotFound`] when the account, the caller's recipe or the
+/// caller's session does not exist, and [`AppError::Database`] when Postgres
+/// fails.
 pub async fn record(
     pool: &PgPool,
     uid: &str,
@@ -185,9 +200,11 @@ pub async fn record(
     let rating_centi = i16::try_from(rating.value()).map_err(|_| AppError::BadRequest {
         detail: "rating_centi does not fit the stored column".to_owned(),
     })?;
-    if !request.completed || !request.feedback_present {
-        return Err(AppError::BadRequest {
-            detail: "completed and feedback_present must both be true: a Verified Cook \
+    let facts = session_facts(pool, uid, request).await?;
+    if !facts.completed || !facts.feedback_present {
+        return Err(AppError::Conflict {
+            code: COOK_NOT_VERIFIED,
+            detail: "the cook session must be completed with feedback: a Verified Cook \
                      is a finished cook with feedback"
                 .to_owned(),
         });
@@ -216,24 +233,78 @@ pub async fn record(
         });
     }
     let id = Uuid::new_v4();
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO verified_cooks \
          (id, recipe_id, uid, household_ref, all_members_safe, rating_centi, \
-          completed, feedback_present) \
-         VALUES ($1, $2, $3, $4, true, $5, true, true)",
+          completed, feedback_present, cook_session_id) \
+         VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8)",
     )
     .bind(id)
     .bind(request.recipe_id)
     .bind(uid)
     .bind(household_ref(household_id))
     .bind(rating_centi)
+    .bind(facts.completed)
+    .bind(facts.feedback_present)
+    .bind(request.cook_session_id)
     .execute(pool)
-    .await?;
+    .await;
+    match inserted {
+        Ok(done) if done.rows_affected() == 1 => {}
+        Ok(_) => return Err(already_attested()),
+        // The unique index on cook_session_id refuses a replay of a session.
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23505") => {
+            return Err(already_attested());
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(VerifiedCookResponse {
         id,
         recipe_id: request.recipe_id,
         can_review: true,
     })
+}
+
+/// The facts a Verified Cook reads from the caller's persisted session.
+struct SessionFacts {
+    /// The server accepted the completion of the cook.
+    completed: bool,
+    /// The cook recorded feedback.
+    feedback_present: bool,
+}
+
+/// Loads the facts of the session named by `request`, scoped to the caller
+/// and the recipe.
+///
+/// Another account's session, or one of another recipe, is indistinguishable
+/// from a missing one (`404`), so the answer never hints that it exists.
+async fn session_facts(
+    pool: &PgPool,
+    uid: &str,
+    request: &VerifiedCookRequest,
+) -> Result<SessionFacts, AppError> {
+    let row = sqlx::query(
+        "SELECT completed_at IS NOT NULL AS completed, feedback_present \
+         FROM cook_sessions WHERE id = $1 AND uid = $2 AND recipe_id = $3",
+    )
+    .bind(request.cook_session_id)
+    .bind(uid)
+    .bind(request.recipe_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    Ok(SessionFacts {
+        completed: row.try_get("completed")?,
+        feedback_present: row.try_get("feedback_present")?,
+    })
+}
+
+/// The typed refusal of a session attested twice.
+fn already_attested() -> AppError {
+    AppError::Conflict {
+        code: COOK_ALREADY_ATTESTED,
+        detail: "this cook session already produced a Verified Cook".to_owned(),
+    }
 }
 
 /// Whether a stored evaluation exists and every member is `SAFE`.

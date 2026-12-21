@@ -198,6 +198,18 @@ async fn seed_account(pool: &PgPool, uid: &str, title: &str) -> Result<Uuid, Box
     .bind(vec![1_u8, 2, 3])
     .execute(pool)
     .await?;
+    // One finished cook session: it is personal data and must be exported
+    // and deleted with the account.
+    sqlx::query(
+        "INSERT INTO cook_sessions \
+         (id, uid, recipe_id, completed_at, feedback_present, feedback_rating_centi) \
+         VALUES ($1, $2, $3, now(), true, 450)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(uid)
+    .bind(recipe_id)
+    .execute(pool)
+    .await?;
     // A second, soft-deleted recipe: the export includes the trash too.
     sqlx::query(
         "INSERT INTO recipes (id, owner_uid, title, content, checksum, deleted_at) \
@@ -312,6 +324,144 @@ async fn insert_verified_cook(
     Ok(id)
 }
 
+/// Stored recipe content declaring `count` cooking steps.
+fn steps_content(count: usize) -> serde_json::Value {
+    let steps: Vec<serde_json::Value> = (0..count)
+        .map(|index| serde_json::json!({ "text": format!("Step {index}") }))
+        .collect();
+    serde_json::json!({ "steps": steps })
+}
+
+/// Replaces the stored content of a recipe.
+async fn set_content(
+    pool: &PgPool,
+    recipe_id: Uuid,
+    content: serde_json::Value,
+) -> Result<(), Box<dyn Error>> {
+    sqlx::query("UPDATE recipes SET content = $2 WHERE id = $1")
+        .bind(recipe_id)
+        .bind(content)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Progress fields of a directly inserted cook session.
+#[derive(Debug, Clone, Copy)]
+struct SessionSeed {
+    completed: bool,
+    feedback: bool,
+    step_index: i64,
+    furthest_step: i64,
+}
+
+impl SessionSeed {
+    /// An unfinished cook of a one-step recipe, at its first step.
+    fn open() -> Self {
+        Self {
+            completed: false,
+            feedback: false,
+            step_index: 0,
+            furthest_step: 0,
+        }
+    }
+
+    /// A finished cook that every step was visited in.
+    fn finished(furthest_step: i64) -> Self {
+        Self {
+            completed: true,
+            feedback: false,
+            step_index: furthest_step,
+            furthest_step,
+        }
+    }
+
+    /// The same seed with feedback recorded.
+    fn with_feedback(self) -> Self {
+        Self {
+            feedback: true,
+            ..self
+        }
+    }
+}
+
+/// Inserts one cook session directly (bypassing the HTTP layer); returns its
+/// id.
+async fn insert_cook_session(
+    pool: &PgPool,
+    uid: &str,
+    recipe_id: Uuid,
+    seed: SessionSeed,
+) -> Result<Uuid, Box<dyn Error>> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO cook_sessions \
+         (id, uid, recipe_id, completed_at, feedback_present, feedback_rating_centi, \
+          step_index, furthest_step) \
+         VALUES ($1, $2, $3, CASE WHEN $4 THEN now() END, $5, \
+                 CASE WHEN $5 THEN 450::smallint END, $6, $7)",
+    )
+    .bind(id)
+    .bind(uid)
+    .bind(recipe_id)
+    .bind(seed.completed)
+    .bind(seed.feedback)
+    .bind(i32::try_from(seed.step_index)?)
+    .bind(i32::try_from(seed.furthest_step)?)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// One authenticated request to a cook-session route.
+fn cook_request(
+    method: &str,
+    path: &str,
+    body: Option<String>,
+) -> Result<Request<Body>, Box<dyn Error>> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, "Bearer test-token");
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    Ok(builder.body(Body::from(body.unwrap_or_default()))?)
+}
+
+/// One authenticated Verified Cook request.
+fn verified_cook_request(
+    recipe_id: Uuid,
+    cook_session_id: Uuid,
+    rating_centi: u16,
+) -> Result<Request<Body>, Box<dyn Error>> {
+    Ok(Request::builder()
+        .method("POST")
+        .uri("/api/verified-cooks")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(format!(
+            "{{\"recipe_id\":\"{recipe_id}\",\"cook_session_id\":\"{cook_session_id}\",\
+              \"rating_centi\":{rating_centi}}}"
+        )))?)
+}
+
+/// JSON body of `response`.
+async fn response_json(
+    response: axum::response::Response,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Sends one request through `state`'s router and returns the status.
+async fn status_of(
+    state: &Arc<AppState>,
+    request: Request<Body>,
+) -> Result<StatusCode, Box<dyn Error>> {
+    Ok(router(Arc::clone(state)).oneshot(request).await?.status())
+}
+
 /// One stored safety evaluation with a single member in `status`.
 fn all_safe_evaluation(status: SafetyStatus) -> serde_json::Value {
     let evaluation = SafetyEvaluation {
@@ -398,6 +548,19 @@ async fn export_is_complete_and_scoped_to_the_authenticated_subject() -> Result<
     assert_eq!(
         export.pointer("/verified_cooks/0/household_ref_hex"),
         Some(&serde_json::json!("010203"))
+    );
+    // Cook sessions are personal data: exported with their integer progress.
+    assert_eq!(
+        export.pointer("/cook_sessions/0/recipe_id"),
+        Some(&serde_json::json!(recipe_id.to_string()))
+    );
+    assert_eq!(
+        export.pointer("/cook_sessions/0/feedback_present"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        export.pointer("/cook_sessions/0/feedback_rating_centi"),
+        Some(&serde_json::json!(450))
     );
     assert_eq!(
         export.pointer("/usage/available_micro_usd"),
@@ -486,6 +649,12 @@ async fn deletion_is_idempotent_and_pseudonymizes_the_ledger() -> Result<(), Box
         .fetch_one(&pool)
         .await?;
     assert_eq!(cooks, 0);
+    // Cook sessions cascade from the account too.
+    let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cook_sessions WHERE uid = $1")
+        .bind(&uid)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(sessions, 0);
 
     // A second call is a no-op: idempotent, never an error, never a double delete.
     let response = router(state).oneshot(delete()?).await?;
@@ -1031,31 +1200,25 @@ async fn verified_cooks_are_recorded_by_the_server_under_the_caller() -> Result<
     set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
     let state = app_state(&pool, &uid)?;
 
-    let record = |recipe: Uuid, rating: u16, completed: bool| {
-        Request::builder()
-            .method("POST")
-            .uri("/api/verified-cooks")
-            .header(header::AUTHORIZATION, "Bearer test-token")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(format!(
-                "{{\"recipe_id\":\"{recipe}\",\"rating_centi\":{rating},\
-                  \"completed\":{completed},\"feedback_present\":true}}"
-            )))
-    };
-
-    let response = router(Arc::clone(&state))
-        .oneshot(record(recipe_id, 450, true)?)
-        .await?;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let row: (String, i32, bool, bool, bool, bool) = sqlx::query_as(
+    // A finished cook session is the only source of completion and feedback.
+    let session = insert_cook_session(
+        &pool,
+        &uid,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    let status = status_of(&state, verified_cook_request(recipe_id, session, 450)?).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let row: (String, i32, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT uid, octet_length(household_ref), all_members_safe, completed, \
-                feedback_present, rating_centi = 450 \
+                feedback_present, rating_centi = 450, cook_session_id IS NOT NULL \
          FROM verified_cooks WHERE recipe_id = $1",
     )
     .bind(recipe_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(row, (uid.clone(), 32, true, true, true, true));
+    assert_eq!(row, (uid.clone(), 32, true, true, true, true, true));
 
     // The review gate is now open for the account that cooked it.
     let review = Request::builder()
@@ -1064,44 +1227,73 @@ async fn verified_cooks_are_recorded_by_the_server_under_the_caller() -> Result<
         .header(header::AUTHORIZATION, "Bearer test-token")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(format!("recipe_id={recipe_id}&rating=400")))?;
-    let response = router(Arc::clone(&state)).oneshot(review).await?;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(status_of(&state, review).await?, StatusCode::CREATED);
 
-    // Out-of-range rating and an unfinished cook are rejected.
-    for (rating, completed) in [(501_u16, true), (300, false)] {
-        let response = router(Arc::clone(&state))
-            .oneshot(record(recipe_id, rating, completed)?)
-            .await?;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{rating}");
-    }
+    // An out-of-range rating is rejected.
+    let open = insert_cook_session(&pool, &uid, recipe_id, SessionSeed::open()).await?;
+    let status = status_of(&state, verified_cook_request(recipe_id, open, 501)?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // An unfinished session is rejected: the client cannot claim it.
+    let status = status_of(&state, verified_cook_request(recipe_id, open, 300)?).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
 
     // Warning or unknown safety never verifies a cook (the golden rule).
-    for status in [SafetyStatus::Warning, SafetyStatus::Unknown] {
-        set_evaluation(&pool, recipe_id, all_safe_evaluation(status)).await?;
-        let response = router(Arc::clone(&state))
-            .oneshot(record(recipe_id, 400, true)?)
-            .await?;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{status:?}");
+    for safety in [SafetyStatus::Warning, SafetyStatus::Unknown] {
+        set_evaluation(&pool, recipe_id, all_safe_evaluation(safety)).await?;
+        let session = insert_cook_session(
+            &pool,
+            &uid,
+            recipe_id,
+            SessionSeed::finished(0).with_feedback(),
+        )
+        .await?;
+        let status = status_of(&state, verified_cook_request(recipe_id, session, 400)?).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{safety:?}");
     }
 
     // A recipe without a household cannot produce a Verified Cook.
+    set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
     let homeless = seed_recipe(&pool, &uid, "Homeless", None).await?;
     set_evaluation(&pool, homeless, all_safe_evaluation(SafetyStatus::Safe)).await?;
-    let response = router(Arc::clone(&state))
-        .oneshot(record(homeless, 400, true)?)
-        .await?;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let session = insert_cook_session(
+        &pool,
+        &uid,
+        homeless,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    let status = status_of(&state, verified_cook_request(homeless, session, 400)?).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Another account's recipe, and an unknown one, are not addressable.
+    // Another account's recipe, and an unknown one, are not addressable. The
+    // session is the caller's own, so only the recipe check refuses.
     let stranger_uid = format!("test-{}", Uuid::new_v4());
     let stranger_recipe =
         seed_user_recipe(&pool, &stranger_uid, "Stranger", Some(Uuid::new_v4())).await?;
+    set_evaluation(
+        &pool,
+        stranger_recipe,
+        all_safe_evaluation(SafetyStatus::Safe),
+    )
+    .await?;
+    let session = insert_cook_session(
+        &pool,
+        &uid,
+        stranger_recipe,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
     for unknown in [stranger_recipe, Uuid::new_v4()] {
-        let response = router(Arc::clone(&state))
-            .oneshot(record(unknown, 400, true)?)
-            .await?;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let status = status_of(&state, verified_cook_request(unknown, session, 400)?).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
+    // A session that names no stored row is the same answer.
+    let status = status_of(
+        &state,
+        verified_cook_request(recipe_id, Uuid::new_v4(), 400)?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     cleanup_account(&pool, &uid).await?;
     cleanup_account(&pool, &stranger_uid).await?;
@@ -1179,5 +1371,363 @@ async fn export_and_deletion_follow_the_verified_cook_account_link() -> Result<(
     .execute(&pool)
     .await?;
     cleanup_account(&pool, &host_uid).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cook_completion_is_judged_by_the_server() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let uid = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_user_recipe(&pool, &uid, "Cooked", None).await?;
+    set_content(&pool, recipe_id, steps_content(2)).await?;
+    let app = router(app_state(&pool, &uid)?);
+    let start = format!("{{\"recipe_id\":\"{recipe_id}\"}}");
+
+    let response = app
+        .clone()
+        .oneshot(cook_request(
+            "POST",
+            "/api/cook-sessions",
+            Some(start.clone()),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = response_json(response).await?;
+    assert!(session.pointer("/id").is_some(), "{session}");
+    assert_eq!(session.pointer("/step_index"), Some(&serde_json::json!(0)));
+    assert_eq!(
+        session.pointer("/completed_at_epoch_s"),
+        Some(&serde_json::Value::Null)
+    );
+
+    // A second start resumes the same open session instead of forking it.
+    let response = app
+        .clone()
+        .oneshot(cook_request("POST", "/api/cook-sessions", Some(start))?)
+        .await?;
+    let resumed = response_json(response).await?;
+    assert_eq!(resumed.pointer("/id"), session.pointer("/id"));
+
+    // Completion is refused while the last step was never visited.
+    let complete_path = format!("/api/cook-sessions/{recipe_id}/complete");
+    let response = app
+        .clone()
+        .oneshot(cook_request("POST", &complete_path, None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let problem = response_json(response).await?;
+    assert_eq!(
+        problem.pointer("/code"),
+        Some(&serde_json::json!("COOK_NOT_COMPLETE"))
+    );
+
+    // Progress records the step, the checklist and the timers.
+    let progress_path = format!("/api/cook-sessions/{recipe_id}/progress");
+    let progress = serde_json::json!({
+        "step_index": 1,
+        "checked_steps": [1, 0, 1],
+        "timers": [{
+            "id": 0,
+            "step_index": 0,
+            "duration_s": 300,
+            "paused_remaining_s": 120,
+            "ends_at_epoch_s": 1_700_000_300_i64,
+            "state": "running"
+        }]
+    })
+    .to_string();
+    let response = app
+        .clone()
+        .oneshot(cook_request("PUT", &progress_path, Some(progress))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated = response_json(response).await?;
+    // Repeated checklist entries are normalized away.
+    assert_eq!(
+        updated.pointer("/checked_steps"),
+        Some(&serde_json::json!([0, 1]))
+    );
+    assert_eq!(
+        updated.pointer("/timers/0/duration_s"),
+        Some(&serde_json::json!(300))
+    );
+
+    // Going back a step never erases the furthest one reached.
+    let response = app
+        .clone()
+        .oneshot(cook_request(
+            "PUT",
+            &progress_path,
+            Some("{\"step_index\":0}".to_owned()),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Now completion is accepted, and repeating it is idempotent.
+    let response = app
+        .clone()
+        .oneshot(cook_request("POST", &complete_path, None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let completed = response_json(response).await?;
+    assert!(completed
+        .pointer("/completed_at_epoch_s")
+        .and_then(serde_json::Value::as_i64)
+        .is_some());
+    let response = app
+        .clone()
+        .oneshot(cook_request("POST", &complete_path, None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let again = response_json(response).await?;
+    assert_eq!(again.pointer("/id"), completed.pointer("/id"));
+
+    cleanup_account(&pool, &uid).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cook_progress_is_validated_before_it_is_stored() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let uid = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_user_recipe(&pool, &uid, "Validated", None).await?;
+    let app = router(app_state(&pool, &uid)?);
+    let progress_path = format!("/api/cook-sessions/{recipe_id}/progress");
+
+    let oversized_timer = serde_json::json!({
+        "step_index": 0,
+        "timers": [{
+            "id": 0,
+            "step_index": 0,
+            "duration_s": 7 * 24 * 60 * 60 + 1,
+            "paused_remaining_s": 0,
+            "ends_at_epoch_s": 0,
+            "state": "paused"
+        }]
+    })
+    .to_string();
+    let response = app
+        .clone()
+        .oneshot(cook_request("PUT", &progress_path, Some(oversized_timer))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // A non-integer field is refused by the JSON contract itself.
+    let float_step = "{\"step_index\":1.5}".to_owned();
+    let response = app
+        .clone()
+        .oneshot(cook_request("PUT", &progress_path, Some(float_step))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // Nothing was stored by the refused requests.
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cook_sessions WHERE uid = $1")
+        .bind(&uid)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(stored, 0);
+
+    cleanup_account(&pool, &uid).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cook_sessions_are_owner_only() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let other = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_user_recipe(&pool, &owner, "Shared", None).await?;
+    set_content(&pool, recipe_id, steps_content(1)).await?;
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Other')")
+        .bind(&other)
+        .execute(&pool)
+        .await?;
+
+    // The owner starts, finishes and rates a cook.
+    let owner_app = router(app_state(&pool, &owner)?);
+    let start = format!("{{\"recipe_id\":\"{recipe_id}\"}}");
+    let response = owner_app
+        .clone()
+        .oneshot(cook_request("POST", "/api/cook-sessions", Some(start))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let complete = format!("/api/cook-sessions/{recipe_id}/complete");
+    let response = owner_app
+        .clone()
+        .oneshot(cook_request("POST", &complete, None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let feedback = format!("/api/cook-sessions/{recipe_id}/feedback");
+    let response = owner_app
+        .clone()
+        .oneshot(cook_request(
+            "POST",
+            &feedback,
+            Some("{\"rating_centi\":450}".to_owned()),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The other account has no session of that recipe: nothing of the
+    // owner's is addressable under its token.
+    let other_app = router(app_state(&pool, &other)?);
+    for (method, path, body) in [
+        ("POST", complete.clone(), None),
+        (
+            "POST",
+            feedback.clone(),
+            Some("{\"rating_centi\":100}".to_owned()),
+        ),
+    ] {
+        let response = other_app
+            .clone()
+            .oneshot(cook_request(method, &path, body)?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    // Its progress writes its own session, never the owner's row.
+    let progress = format!("/api/cook-sessions/{recipe_id}/progress");
+    let response = other_app
+        .clone()
+        .oneshot(cook_request(
+            "PUT",
+            &progress,
+            Some("{\"step_index\":0}".to_owned()),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let owner_row: (bool, bool) = sqlx::query_as(
+        "SELECT completed_at IS NOT NULL, feedback_present \
+         FROM cook_sessions WHERE uid = $1 AND recipe_id = $2",
+    )
+    .bind(&owner)
+    .bind(recipe_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(owner_row, (true, true));
+    let other_sessions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM cook_sessions WHERE uid = $1")
+            .bind(&other)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(other_sessions, 1);
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &other).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_cook_facts_come_from_the_persisted_session() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let uid = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_user_recipe(&pool, &uid, "Session Gate", Some(Uuid::new_v4())).await?;
+    set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    set_content(&pool, recipe_id, steps_content(1)).await?;
+    let app = router(app_state(&pool, &uid)?);
+
+    // A cook is started but not finished.
+    let start = format!("{{\"recipe_id\":\"{recipe_id}\"}}");
+    let response = app
+        .clone()
+        .oneshot(cook_request("POST", "/api/cook-sessions", Some(start))?)
+        .await?;
+    let session = response_json(response).await?;
+    let Some(session_id) = session
+        .pointer("/id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Err("start must return a session id".into());
+    };
+
+    // Not completed: refused.
+    let response = app
+        .clone()
+        .oneshot(verified_cook_request(recipe_id, session_id, 450)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let problem = response_json(response).await?;
+    assert_eq!(
+        problem.pointer("/code"),
+        Some(&serde_json::json!("COOK_NOT_VERIFIED"))
+    );
+
+    // Completed without feedback: still refused.
+    let complete = format!("/api/cook-sessions/{recipe_id}/complete");
+    let response = app
+        .clone()
+        .oneshot(cook_request("POST", &complete, None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(verified_cook_request(recipe_id, session_id, 450)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    // Completed with feedback: accepted, exactly once.
+    let feedback = format!("/api/cook-sessions/{recipe_id}/feedback");
+    let response = app
+        .clone()
+        .oneshot(cook_request(
+            "POST",
+            &feedback,
+            Some("{\"rating_centi\":450}".to_owned()),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(verified_cook_request(recipe_id, session_id, 450)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response = app
+        .clone()
+        .oneshot(verified_cook_request(recipe_id, session_id, 450)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let problem = response_json(response).await?;
+    assert_eq!(
+        problem.pointer("/code"),
+        Some(&serde_json::json!("COOK_ALREADY_ATTESTED"))
+    );
+
+    // A new cook: the request body still cannot claim the facts.
+    let start = format!("{{\"recipe_id\":\"{recipe_id}\"}}");
+    let response = app
+        .clone()
+        .oneshot(cook_request("POST", "/api/cook-sessions", Some(start))?)
+        .await?;
+    let second = response_json(response).await?;
+    let Some(second_id) = second
+        .pointer("/id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Err("start must return a session id".into());
+    };
+    let claiming = Request::builder()
+        .method("POST")
+        .uri("/api/verified-cooks")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(format!(
+            "{{\"recipe_id\":\"{recipe_id}\",\"cook_session_id\":\"{second_id}\",\
+              \"rating_centi\":450,\"completed\":true,\"feedback_present\":true}}"
+        )))?;
+    let response = app.clone().oneshot(claiming).await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    cleanup_account(&pool, &uid).await?;
     Ok(())
 }
