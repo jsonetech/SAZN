@@ -16,6 +16,8 @@
 //!
 //! - [`attestation`]: the integer-only attestation payload and its canonical
 //!   JSON.
+//! - [`kinds`]: the closed registry of receipt kinds.
+//! - [`payloads`]: the integer-only attestation payload of every other kind.
 //! - [`receipt`]: the ACP receipt carrying it, sign and verify.
 //! - [`merkle`]: inclusion proofs tied to a tree head.
 //! - [`bundle`]: the self-contained bundle a third party verifies.
@@ -24,7 +26,9 @@
 
 pub mod attestation;
 pub mod bundle;
+pub mod kinds;
 pub mod merkle;
+pub mod payloads;
 pub mod receipt;
 
 #[cfg(test)]
@@ -34,6 +38,12 @@ pub use attestation::{
     household_ref, sha256, AttestError, SafetyAttestation, SafetyTally, HASH_LEN,
 };
 pub use bundle::{VerdictBundle, VerificationError, VerifiedVerdict};
+pub use kinds::{ReceiptKind, UnknownKind};
+pub use payloads::{
+    CentiStars, ChallengeWinnerAttestation, CollectiveCertificateAttestation, ConfidenceBp,
+    CookAlongAttestation, DeletionAttestation, HeritageAttestation, MicroUsd, OpaqueId,
+    SubstitutionAttestation, VerifiedCookAttestation, SUBSTITUTION_THRESHOLD_CENTI,
+};
 // Re-exported so client crates (the offline WASM verifier) do not need a
 // direct `nexus-acp` dependency to name the envelope, the key id or the
 // signing SPI the receipt helpers already speak.
