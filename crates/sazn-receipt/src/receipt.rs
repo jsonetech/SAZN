@@ -12,7 +12,11 @@ use serde_json::Value;
 use crate::attestation::SafetyAttestation;
 
 /// Kind discriminator of a safety evaluation submission.
-pub const SAFETY_EVALUATION_KIND: &str = "safety_evaluation";
+///
+/// Single source of truth: the wire name of
+/// [`ReceiptKind::SafetyEvaluation`](crate::kinds::ReceiptKind), so the
+/// registry and this constant cannot drift.
+pub const SAFETY_EVALUATION_KIND: &str = crate::kinds::ReceiptKind::SafetyEvaluation.as_str();
 
 /// Algorithm pinned in every SAZN receipt.
 pub const SIGNATURE_ALG: &str = "Ed25519";
@@ -32,7 +36,7 @@ pub struct SafetyReceiptPayload {
     pub alg: String,
     /// Signer key id (16 lowercase hex chars).
     pub kid: String,
-    /// Receipt kind (`"safety_evaluation"`).
+    /// Receipt kind: the wire name of `ReceiptKind::SafetyEvaluation`.
     pub kind: String,
     /// ACP session id the receipt belongs to.
     pub session_id: String,

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
+use chrono::{DateTime, Utc};
 use sazn_core::num::{ConfidenceBp, MicroUsd};
 use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
 use sazn_server::auth::{AuthError, TokenVerifier, VerifiedClaims, VerifyFuture};
@@ -20,6 +21,9 @@ use sazn_server::billing::provider::{
 use sazn_server::billing::webhook::signature_header;
 use sazn_server::billing::{BillingService, BillingSettings, PriceCatalog};
 use sazn_server::config::{AppConfig, Redacted};
+use sazn_server::constraints::{
+    constraints_are_fresh, constraints_snapshot_at, record_evaluation_snapshot,
+};
 use sazn_server::credits::{append_entry, load_account, LedgerEntry, LedgerKind};
 use sazn_server::db;
 use sazn_server::households::{member_ref, MAX_HOUSEHOLD_MEMBERS};
@@ -2433,5 +2437,488 @@ async fn verified_cook_facts_come_from_the_persisted_session() -> Result<(), Box
     assert_eq!(response.status(), StatusCode::CONFLICT);
 
     cleanup_account(&pool, &uid).await?;
+    Ok(())
+}
+
+/// One instant from RFC 3339 text, for fixed timestamp assertions.
+fn instant(text: &str) -> Result<DateTime<Utc>, Box<dyn Error>> {
+    Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
+}
+
+/// Inserts one member constraint directly (bypassing the HTTP layer); returns
+/// its id.
+async fn insert_constraint(
+    pool: &PgPool,
+    household: Uuid,
+    member: &str,
+    kind: &str,
+    rank: i16,
+    allergen: Option<&str>,
+    modified_at: DateTime<Utc>,
+) -> Result<Uuid, Box<dyn Error>> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO member_constraints \
+         (id, household_id, member_uid, kind, severity, allergen, created_at, modified_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
+    )
+    .bind(id)
+    .bind(household)
+    .bind(member)
+    .bind(kind)
+    .bind(rank)
+    .bind(allergen)
+    .bind(modified_at)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn member_constraints_schema_enforces_the_hcs_hierarchy() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let old = Utc::now() - chrono::Duration::hours(1);
+
+    // Every severity is stored with its rank; the name and the number agree.
+    let mut ids = Vec::new();
+    for (kind, rank, allergen) in [
+        ("preference", 0_i16, None),
+        ("dislike", 1, None),
+        ("diet", 2, Some("gluten")),
+        ("intolerance", 3, Some("milk")),
+        ("allergy", 4, Some("crustaceans")),
+        ("medical", 5, Some("gluten")),
+    ] {
+        ids.push(insert_constraint(&pool, household, &owner, kind, rank, allergen, old).await?);
+    }
+    let stored: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM member_constraints WHERE household_id = $1")
+            .bind(household)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, 6);
+
+    // A change bumps `modified_at` even when the writer does not set it: the
+    // freshness proof cannot silently go stale.
+    let Some(id) = ids.first() else {
+        return Err("one stored constraint".into());
+    };
+    sqlx::query("UPDATE member_constraints SET allergen = 'eggs' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let touched: DateTime<Utc> =
+        sqlx::query_scalar("SELECT modified_at FROM member_constraints WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        touched > Utc::now() - chrono::Duration::minutes(1),
+        "{touched}"
+    );
+
+    // The closed set and the HCS pairing are enforced by the schema too.
+    let refused: &[(&str, i16, Option<&str>)] = &[
+        ("vegan", 2, None),          // unknown kind
+        ("diet", 6, Some("gluten")), // rank out of range
+        ("diet", 5, Some("gluten")), // name and rank disagree
+        ("allergy", 4, None),        // an allergy must name its allergen
+        ("intolerance", 3, None),    // same for an intolerance
+    ];
+    for (kind, rank, allergen) in refused {
+        assert!(
+            insert_constraint(&pool, household, &owner, kind, *rank, *allergen, old)
+                .await
+                .is_err(),
+            "{kind}/{rank}"
+        );
+    }
+    // A member that does not belong to the household cannot own constraints.
+    assert!(
+        insert_constraint(&pool, household, "stranger", "diet", 2, Some("gluten"), old)
+            .await
+            .is_err()
+    );
+
+    // Removing the member takes its constraints with it (PRIVACY.md).
+    sqlx::query("DELETE FROM household_members WHERE household_id = $1 AND uid = $2")
+        .bind(household)
+        .bind(&owner)
+        .execute(&pool)
+        .await?;
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM member_constraints WHERE household_id = $1")
+            .bind(household)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(remaining, 0);
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn constraints_snapshot_is_the_newest_member_change() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let other = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let other_household = seed_household(&pool, &other).await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Snapshot", Some(household)).await?;
+
+    // No constraint: no snapshot, and no freshness proof exists.
+    assert_eq!(constraints_snapshot_at(&pool, household).await?, None);
+    assert!(!constraints_are_fresh(None, None));
+
+    let older = instant("2026-01-01T00:00:00Z")?;
+    let newer = instant("2026-01-02T00:00:00Z")?;
+    insert_constraint(&pool, household, &owner, "allergy", 4, Some("milk"), older).await?;
+    // Another household's change is not this household's proof.
+    insert_constraint(
+        &pool,
+        other_household,
+        &other,
+        "medical",
+        5,
+        Some("gluten"),
+        newer,
+    )
+    .await?;
+    assert_eq!(
+        constraints_snapshot_at(&pool, household).await?,
+        Some(older)
+    );
+
+    let id = insert_constraint(&pool, household, &owner, "diet", 2, Some("gluten"), newer).await?;
+    assert_eq!(
+        constraints_snapshot_at(&pool, household).await?,
+        Some(newer)
+    );
+
+    // Recording the snapshot ties the stored evaluation to what it read.
+    assert!(record_evaluation_snapshot(&pool, recipe_id, Some(newer)).await?);
+    let stored: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT constraints_snapshot_at FROM recipes WHERE id = $1")
+            .bind(recipe_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, Some(newer));
+    // An unknown recipe is not silently accepted.
+    assert!(!record_evaluation_snapshot(&pool, Uuid::new_v4(), None).await?);
+
+    // Deleting the newest row returns the previous maximum.
+    sqlx::query("DELETE FROM member_constraints WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        constraints_snapshot_at(&pool, household).await?,
+        Some(older)
+    );
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &other).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn constraint_changes_after_the_evaluation_refuse_verified_cooks(
+) -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Constrained", Some(household)).await?;
+    let state = app_state(&pool, &owner)?;
+
+    // A declared allergy, and an evaluation stamped after it: a cook records.
+    let old = Utc::now() - chrono::Duration::hours(2);
+    insert_constraint(
+        &pool,
+        household,
+        &owner,
+        "allergy",
+        4,
+        Some("crustaceans"),
+        old,
+    )
+    .await?;
+    set_evaluation(
+        &pool,
+        recipe_id,
+        household_evaluation(&pool, household, SafetyStatus::Safe).await?,
+    )
+    .await?;
+    record_evaluation_snapshot(
+        &pool,
+        recipe_id,
+        Some(Utc::now() - chrono::Duration::minutes(1)),
+    )
+    .await?;
+    let session = insert_cook_session(
+        &pool,
+        &owner,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    assert_eq!(
+        post_cook(&state, recipe_id, session).await?.0,
+        StatusCode::CREATED
+    );
+
+    // The allergy changes after the evaluation: the stored verdict may not
+    // describe it any more, so the next cook is refused.
+    sqlx::query("UPDATE member_constraints SET allergen = 'nuts' WHERE household_id = $1")
+        .bind(household)
+        .execute(&pool)
+        .await?;
+    let session = insert_cook_session(
+        &pool,
+        &owner,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    let (status, code) = post_cook(&state, recipe_id, session).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(code.as_deref(), Some("COOK_NOT_VERIFIED"));
+
+    // A fresh evaluation over the current constraints records again.
+    record_evaluation_snapshot(
+        &pool,
+        recipe_id,
+        constraints_snapshot_at(&pool, household).await?,
+    )
+    .await?;
+    let session = insert_cook_session(
+        &pool,
+        &owner,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    assert_eq!(
+        post_cook(&state, recipe_id, session).await?.0,
+        StatusCode::CREATED
+    );
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn member_constraints_are_self_service_and_owner_administered() -> Result<(), Box<dyn Error>>
+{
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let member = format!("test-{}", Uuid::new_v4());
+    let outsider = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    add_household_member(&pool, household, &member).await?;
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Outsider')")
+        .bind(&outsider)
+        .execute(&pool)
+        .await?;
+    let member_path = format!("/api/households/members/{member}/constraints");
+    let owner_path = format!("/api/households/members/{owner}/constraints");
+
+    // The member declares its own allergy and reads it back.
+    let body = serde_json::json!({
+        "constraints": [{"severity": "allergy", "allergen": "crustaceans"}]
+    })
+    .to_string();
+    let response = router(app_state(&pool, &member)?)
+        .oneshot(authed_request("PUT", &member_path, Some(body))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let view = response_json(response).await?;
+    assert_eq!(
+        view.pointer("/member_uid")
+            .and_then(serde_json::Value::as_str),
+        Some(member.as_str())
+    );
+    assert_eq!(
+        view.pointer("/constraints/0/severity"),
+        Some(&serde_json::json!("allergy"))
+    );
+    assert_eq!(
+        view.pointer("/constraints/0/severity_rank"),
+        Some(&serde_json::json!(4))
+    );
+    assert_eq!(
+        view.pointer("/constraints/0/allergen"),
+        Some(&serde_json::json!("crustaceans"))
+    );
+    let response = router(app_state(&pool, &member)?)
+        .oneshot(authed_request("GET", &member_path, None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // A non-owner cannot touch another member's constraints.
+    let response = router(app_state(&pool, &member)?)
+        .oneshot(authed_request(
+            "PUT",
+            &owner_path,
+            Some("{\"constraints\":[]}".to_owned()),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let problem = response_json(response).await?;
+    assert_eq!(
+        problem.pointer("/code"),
+        Some(&serde_json::json!("HOUSEHOLD_OWNER_ONLY"))
+    );
+
+    // The owner administers its members.
+    let body = serde_json::json!({"constraints": [{"severity": "medical", "allergen": "gluten"}]})
+        .to_string();
+    let response = router(app_state(&pool, &owner)?)
+        .oneshot(authed_request("PUT", &member_path, Some(body))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let view = response_json(response).await?;
+    assert_eq!(
+        view.pointer("/constraints/0/severity"),
+        Some(&serde_json::json!("medical"))
+    );
+
+    // An outsider gets the same 404 as a missing household.
+    for path in [&member_path, &owner_path] {
+        let response = router(app_state(&pool, &outsider)?)
+            .oneshot(authed_request("GET", path, None)?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+
+    // A target outside the household is 404 even for the owner.
+    let stranger_path = format!("/api/households/members/{outsider}/constraints");
+    let response = router(app_state(&pool, &owner)?)
+        .oneshot(authed_request("GET", &stranger_path, None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &member).await?;
+    cleanup_account(&pool, &outsider).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn member_constraints_are_validated_and_replace_idempotently() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let path = format!("/api/households/members/{owner}/constraints");
+
+    // Invalid declarations never reach the table.
+    for body in [
+        serde_json::json!({"constraints": [{"severity": "allergy", "allergen": "kryptonite"}]})
+            .to_string(),
+        serde_json::json!({"constraints": [{"severity": "allergy"}]}).to_string(),
+        serde_json::json!({"constraints": [{"severity": "diet"}]}).to_string(),
+        serde_json::json!({"constraints": [{"severity": "vegan"}]}).to_string(),
+        "{\"constraints\": [ { not json".to_owned(),
+    ] {
+        let response = router(app_state(&pool, &owner)?)
+            .oneshot(authed_request("PUT", &path, Some(body))?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let stored: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM member_constraints WHERE household_id = $1")
+            .bind(household)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, 0);
+
+    // A valid set is stored, and repeating it is a no-op so a duplicate
+    // request does not invalidate stored evaluations.
+    let body = serde_json::json!({"constraints": [{"severity": "medical", "allergen": "gluten"}]})
+        .to_string();
+    let response = router(app_state(&pool, &owner)?)
+        .oneshot(authed_request("PUT", &path, Some(body.clone()))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let before: Option<DateTime<Utc>> = constraints_snapshot_at(&pool, household).await?;
+    assert!(before.is_some());
+    let response = router(app_state(&pool, &owner)?)
+        .oneshot(authed_request("PUT", &path, Some(body))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(constraints_snapshot_at(&pool, household).await?, before);
+
+    // Replacing with a different set moves the snapshot forward.
+    let body = serde_json::json!({"constraints": [{"severity": "dislike", "allergen": "eggs"}]})
+        .to_string();
+    let response = router(app_state(&pool, &owner)?)
+        .oneshot(authed_request("PUT", &path, Some(body))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(constraints_snapshot_at(&pool, household).await? > before);
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_carries_only_the_callers_own_constraints() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let member = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    add_household_member(&pool, household, &member).await?;
+    let at = Utc::now() - chrono::Duration::hours(1);
+    insert_constraint(&pool, household, &owner, "allergy", 4, Some("milk"), at).await?;
+    insert_constraint(&pool, household, &member, "medical", 5, Some("gluten"), at).await?;
+
+    // Each account exports its own health data, never the other member's,
+    // even though the owner administers them through the API.
+    let export = export_of(&pool, &owner).await?;
+    let allergens: Vec<&str> = export
+        .pointer("/member_constraints")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.pointer("/allergen").and_then(serde_json::Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(allergens, vec!["milk"], "{export}");
+    let export = export_of(&pool, &member).await?;
+    let allergens: Vec<&str> = export
+        .pointer("/member_constraints")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.pointer("/allergen").and_then(serde_json::Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(allergens, vec!["gluten"], "{export}");
+
+    // Deleting the account deletes its constraints with it.
+    cleanup_account(&pool, &member).await?;
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM member_constraints WHERE member_uid = $1")
+            .bind(&member)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(remaining, 0);
+
+    cleanup_account(&pool, &owner).await?;
     Ok(())
 }
