@@ -3,8 +3,8 @@
 SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Leptos SSR/hydrate client, Axum + Postgres server. Food-safety verdicts are computed server-side and cryptographically attested through NexusZT.
 
 ## Current repo state
-- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/`. The R0-R13 plan plus later slices (R14-R34: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes, safety-evaluate writer, seal degradation) are implemented, verified and merged to `main` through PRs #1-#15.
-- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0029), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
+- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/`. The R0-R13 plan plus later slices (R14-R35: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes, safety-evaluate writer, seal degradation, idempotent sealing) are implemented and verified; R14-R34 are merged to `main` through PRs #1-#15 and R35 is on `feat/sealing-idempotency`, pending commit.
+- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0030), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
 - Do not invent code that contradicts the docs; when code and docs disagree, code wins and the doc gets a `docs/DECISIONS.md` entry.
 
 ## Read the contract before changing anything
@@ -40,7 +40,7 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 - Receipt kind codes must match the upstream `nexus-acp` registry: `VerifiedCook` is 6, `SafetyEvaluation` is 1; SAZN-only kinds live in the private range 100-106 because 2 and 3 are upstream `Observation`/`AuditGap` (ADR-0027). Never renumber a shipped code.
 - `sazn-mcp` is a stdio MCP server exposing only public-crate tools. A tool that would need KKG/safety knowledge must call the `sazn-server` HTTP API - never link the secret crates. It is covered by both client gate rules in `xtask/src/arch.rs` (ADR-0028).
 - `sazn-client` also compiles for mobile targets (`cargo check -p sazn-client --target aarch64-linux-android` / `aarch64-apple-ios`); the FFI adapter and native UI are not in this repo.
-- `/api/safety/evaluate` is implemented (`sazn-server::safety_evaluation`): it evaluates over stored constraints, persists in a transaction (`record_evaluation_snapshot` has a production caller there) and seals through the NexusZT sidecar (ADR-0029). If sealing fails, the verdict is stored UNSEALED with `receipt_absent_reason: "SEAL_FAILED"` and HTTP 200 - never presented as verified - and `POST /api/verified-cooks` refuses an unsealed recipe with 403 `ATTESTATION_NOT_POSSIBLE`. Do not treat an unsealed evaluation as attested.
+- `/api/safety/evaluate` is implemented (`sazn-server::safety_evaluation`): it evaluates over stored constraints, persists in a transaction (`record_evaluation_snapshot` has a production caller there) and seals through the NexusZT sidecar (ADR-0029; sealing is idempotent per recipe/snapshot/checksum, ADR-0030). If sealing fails, the verdict is stored UNSEALED with `receipt_absent_reason: "SEAL_FAILED"` and HTTP 200 - never presented as verified - and `POST /api/verified-cooks` refuses an unsealed recipe with 403 `ATTESTATION_NOT_POSSIBLE`. Do not treat an unsealed evaluation as attested.
 
 ## Working conventions
 - Phases build in strict order, one milestone per iteration. Record assumptions/conflicts in `docs/DECISIONS.md` and live state in `docs/STATE.md`.

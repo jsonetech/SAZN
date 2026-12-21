@@ -24,8 +24,12 @@
 4. Documentar causa raíz y comunicación a usuarios si hubo veredictos erróneos.
 
 ## NexusZT caído
-1. El servidor responde sin recibo; el cliente muestra `Unknown` si no puede verificar.
-2. Reintentar con backoff; alertar.
+1. El servidor responde 200 con `receipt_absent_reason: "SEAL_FAILED"` (la evaluación
+   se persiste sin sello, nunca como verificada); el recibo de Verified Cook queda
+   fail-closed (403 `ATTESTATION_NOT_POSSIBLE`). El cliente muestra `Unknown` si no
+   puede verificar.
+2. Reintentar con backoff; alertar. Un reintento reusa el recibo ya sellado si la
+   evaluación no cambió (idempotencia, ADR-0030).
 3. Nunca emitir un veredicto sin firma como si estuviera verificado.
 
 ## DB caída

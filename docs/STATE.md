@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: degradación del fallo de sellado en safety_evaluate en `feat/seal-failure-degradation` | Última verificación: 2026-12-21
+- Fase actual: R35 - sellado idempotente por `(recipe_id, constraints_snapshot_at, recipe_checksum)` en `feat/sealing-idempotency` (completa y VERIFICADA, pendiente de commit) | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -36,14 +36,15 @@
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
   - Escritor de producción de safety_evaluate (2026-12-21): `sazn-server::safety_evaluation` evalúa con el motor sobre restricciones realmente leídas, persiste veredicto + versiones + receipt id + `constraints_snapshot_at` en una transacción y sella vía `ReceiptSealer` (kind SafetyEvaluation); fail-closed 404/422/409/RECEIPT_NOT_SEALED; 733 tests del workspace, suite Postgres 41/41 (ADR-0029); pin `nexus-acp` `bb21068`
   - Degradación del sellado (2026-12-21): si NexusZT falla, la evaluación se persiste sin sello con `receipt_absent_reason: "SEAL_FAILED"` (200) conforme a SAFETY.md §TRUST/DESIGN; el fail-closed queda en el recibo de Verified Cook (403 ATTESTATION_NOT_POSSIBLE); suite Postgres 42/42 (ADR-0029 actualizado)
+  - R35 (2026-12-21): sellado idempotente - `0009_pending_receipts.sql` (`pending_receipts`, único `NULLS NOT DISTINCT (recipe_id, constraints_snapshot_at, recipe_checksum)`); `safety_evaluation` reusa la evaluación sellada y su receipt id cuando las versiones, la evaluación normalizada (`normalized`) y el alta de membresía más reciente coinciden, upsertea la fila pendiente tras sellar (`ON CONFLICT DO UPDATE`) y la borra en la transacción que escribe el veredicto; una escritura nula (409/404) la borra, una transitoria la deja; 2 tests unitarios nuevos y 3 tests Postgres nuevos; `ci: OK` y suite Postgres 45/45 con Postgres 16.16 (ADR-0030)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de `feat/seal-failure-degradation`; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de `feat/sealing-idempotency` y entrega; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0029
+  - ADR-0001 … ADR-0030
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
@@ -60,3 +61,4 @@
   - R18: E2E de navegador del fetch real y del formulario de review sin JS no ejecutables acá; rexie/IndexedDB sigue bloqueado por falta del crate
   - Verified Cook: `completed`/`feedback_present` derivan de la sesión persistida (ADR-0018), pero el mirror web no envía nada hasta que converjan los ids de receta (referencia = UUID de receta); hogar y membresía modelados en servidor (ADR-0019) e identidad miembro↔veredicto por `member_ref` (ADR-0020), pero las restricciones del miembro se persisten con su instante de modificación (ADR-0021) y la evaluación del motor ya se computa y persiste desde `/api/safety/evaluate` (ADR-0029), aunque el sealer contra el sidecar NexusZT vivo sigue pendiente; el chequeo no está serializado contra mutaciones concurrentes de membresía; E2E de navegador del mirror pendiente
   - Verified cook receipt: `issue()` ya tiene caller de producción (`POST /api/verified-cooks` con sealer configurado, ADR-0026) y el kind `VerifiedCook` quedó admitido upstream como código 6 (ADR-0027); la evaluación con `safety_receipt_id`/`constraints_snapshot_at` ya se persiste desde `/api/safety/evaluate` (ADR-0029); el sealer contra el sidecar NexusZT vivo sigue pendiente
+  - R35: dos peticiones concurrentes pueden sellar ambas antes de que una gane la fila de la receta (la perdedora recibe 409; el dedupe real entre procesos requiere un cambio de contrato en NexusZT); un crash entre el sello y el upsert pendiente aún puede dejar un recibo huérfano (mucho más angosto); una fila pendiente con checksum cambiado nunca se reusa y permanece hasta que se borren la receta o la cuenta (cascada de la FK)

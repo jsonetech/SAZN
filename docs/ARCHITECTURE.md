@@ -12,10 +12,14 @@ sazn-core (público, no_std + alloc)
         │
         └── sazn-server (SECRETO, Axum)
                 └── sazn-nexus ── nexus-acp ──HTTP──▶ NexusZT (sidecar)
+
+sazn-mcp (público, std) ── sazn-core + sazn-receipt   (nunca kkg/safety)
+sazn-receipt ── nexus-acp + sazn-core
 ```
 
 `sazn-receipt` (tipos de recibo + verificación) depende solo de `nexus-acp`,
-`serde`, `sha2`, `ed25519-dalek`, `thiserror`, `sazn-proto`, `sazn-core`, `zeroize`.
+`sazn-core`, `serde`, `serde_json`, `sha2` y `thiserror` (`ed25519-dalek` solo
+como dev-dependency).
 Debe poder compilar a WASM para que el cliente verifique offline.
 
 ## Frontera cliente / servidor
@@ -32,9 +36,11 @@ con la pubkey embebida. Sin red muestra lo cacheado o `Unknown`, nunca `Safe`.
 
 ## Flujo de un veredicto
 
-1. Cliente envía receta normalizada al servidor.
+1. Cliente pide la evaluación de una receta almacenada (`POST /api/safety/evaluate`, OIDC).
 2. Servidor resuelve ingredientes contra el KKG y evalúa con el motor determinista.
-3. El veredicto se firma; NexusZT lo encadena y ancla.
+3. El veredicto se sella como recibo (`SafetyEvaluation`) vía NexusZT, que lo
+   encadena y ancla; el sellado es idempotente por receta, snapshot de
+   restricciones y checksum (ADR-0030), así que un reintento reusa el recibo.
 4. El cliente cachea `{verdict, receipt, pubkey_id}` en IndexedDB y lo verifica
    offline. Si tiene >7 días o cambió `engine_version`, muestra `Unknown`.
 
