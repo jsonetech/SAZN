@@ -3,7 +3,7 @@
 SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Leptos SSR/hydrate client, Axum + Postgres server. Food-safety verdicts are computed server-side and cryptographically attested through NexusZT.
 
 ## Current repo state
-- Full workspace at the repo root: 11 crates under `crates/` plus `xtask/`. The R0-R13 plan plus later slices (R14-R32: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes) are implemented, verified and merged to `main` through PRs #1-#13.
+- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/`. The R0-R13 plan plus later slices (R14-R32: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes) are implemented, verified and merged to `main` through PRs #1-#13.
 - `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0028), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
 - Do not invent code that contradicts the docs; when code and docs disagree, code wins and the doc gets a `docs/DECISIONS.md` entry.
 
