@@ -1,0 +1,26 @@
+# Clippy configuration shared by the workspace.
+#
+# `doc-valid-idents` only suppresses `doc_markdown` false positives for
+# technical identifiers written verbatim in documentation; it cannot relax a
+# correctness lint. The default list is kept via "..".
+doc-valid-idents = [
+    "..",
+    "MinHash",
+    "SimHash",
+    "pgvector",
+    "tsvector",
+    "NexusZT",
+    "PostgreSQL",
+    "JSONL",
+    "SQLite",
+    "BM25",
+    "RRF",
+    "NDCG",
+    "MRR",
+    "SPDX",
+    "TASL",
+    "TDM",
+    "PROV-O",
+    "RO-Crate",
+    "AI-Office",
+]

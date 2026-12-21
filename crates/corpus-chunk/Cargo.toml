@@ -1,0 +1,24 @@
+[package]
+name = "corpus-chunk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN corpus F7: RAG chunking with mandatory hard-filter metadata."
+
+[[bin]]
+name = "corpus-chunk"
+path = "src/main.rs"
+
+[dependencies]
+corpus-extract = { path = "../corpus-extract", version = "0.1" }
+corpus-dedupe = { path = "../corpus-dedupe", version = "0.1" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+
+[lints]
+workspace = true
