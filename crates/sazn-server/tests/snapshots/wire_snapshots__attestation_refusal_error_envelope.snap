@@ -1,0 +1,11 @@
+---
+source: crates/sazn-server/tests/wire_snapshots.rs
+expression: problem
+---
+{
+  "type": "about:blank",
+  "title": "Forbidden",
+  "status": 403,
+  "code": "ATTESTATION_NOT_POSSIBLE",
+  "detail": "the stored recipe cannot fill a safety attestation"
+}

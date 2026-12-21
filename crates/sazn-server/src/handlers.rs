@@ -336,7 +336,11 @@ pub async fn import_text(
         });
     }
     check_import_allowed(&state, &subject).await?;
-    let recipe = match import::parse_recipe(request.text.as_bytes(), &content_type) {
+    // The request body is a JSON string: `request.text` is already decoded and
+    // its bytes are UTF-8, so a charset copied from the original page must not
+    // reinterpret them. The AI fallback below still sees the original type.
+    let text_content_type = import::with_utf8_charset(&content_type);
+    let recipe = match import::parse_recipe(request.text.as_bytes(), &text_content_type) {
         Ok(recipe) => recipe,
         Err(ImportError::NoStructuredData)
             if state.ai.is_some() && is_ai_importable(&content_type) =>

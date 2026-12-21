@@ -150,7 +150,9 @@ impl AppError {
             Self::UnsupportedMediaType { .. } => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::Import(error) => match error {
-                ImportError::NoStructuredData => StatusCode::UNPROCESSABLE_ENTITY,
+                ImportError::NoStructuredData | ImportError::UndecodableBody { .. } => {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
                 ImportError::UnsupportedContentType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 ImportError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
                 ImportError::RobotsDenied { .. } => StatusCode::FORBIDDEN,

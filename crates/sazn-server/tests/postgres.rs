@@ -13,8 +13,10 @@ use std::time::Duration;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use chrono::{DateTime, SubsecRound, Utc};
+use httpmock::MockServer;
 use sazn_core::num::{ConfidenceBp, MicroUsd};
-use sazn_nexus::{NexusError, SealedReceipt};
+use sazn_nexus::transport::ReqwestTransport as NexusReqwestTransport;
+use sazn_nexus::{NexusClient, NexusError, SealedReceipt, RECEIPT_PATH};
 use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
 use sazn_receipt::kinds::ReceiptKind;
 use sazn_server::auth::{AuthError, TokenVerifier, VerifiedClaims, VerifyFuture};
@@ -3857,6 +3859,123 @@ async fn safety_evaluate_stores_the_verdict_unsealed_when_the_seal_fails(
     let retried = stored_safety(&pool, recipe_id).await?;
     assert_eq!(retried.rev, 3);
     assert_eq!(retried.receipt_id, None);
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+/// A real HTTP sealer pointed at `server`: the production client and transport
+/// (`ReqwestTransport` + `NexusClient`), not a fake.
+fn http_sealer(
+    server: &MockServer,
+    timeout: Duration,
+) -> Result<Arc<dyn ReceiptSealer>, Box<dyn Error>> {
+    let transport = NexusReqwestTransport::new(server.base_url(), timeout)?;
+    Ok(Arc::new(
+        NexusClient::new(transport).with_bearer("test-token"),
+    ))
+}
+
+/// Seeds a recipe with a household constraint: the verdict is not reusable
+/// and every evaluation must attempt one seal.
+async fn seed_recipe_needing_a_seal(pool: &PgPool, owner: &str) -> Result<Uuid, Box<dyn Error>> {
+    let household = seed_household(pool, owner).await?;
+    let recipe_id = seed_recipe(pool, owner, "Sealable over HTTP", Some(household)).await?;
+    set_content(
+        pool,
+        recipe_id,
+        safety_content(
+            &serde_json::json!([{"name": "arroz", "confidence_bp": 10000}]),
+            &serde_json::json!([]),
+        ),
+    )
+    .await?;
+    set_checksum(pool, recipe_id, &"ab".repeat(32)).await?;
+    let declared = (Utc::now() - chrono::Duration::minutes(5)).trunc_subsecs(6);
+    insert_constraint(
+        pool,
+        household,
+        owner,
+        "allergy",
+        4,
+        Some("crustaceans"),
+        declared,
+    )
+    .await?;
+    Ok(recipe_id)
+}
+
+/// Asserts the documented degradation: 200, no receipt id, `SEAL_FAILED`.
+async fn assert_seal_failed(
+    response: axum::response::Response,
+    pool: &PgPool,
+    recipe_id: Uuid,
+) -> Result<(), Box<dyn Error>> {
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await?;
+    assert_eq!(body.pointer("/receipt_id_hex"), None);
+    assert_eq!(
+        body.pointer("/receipt_absent_reason")
+            .and_then(serde_json::Value::as_str),
+        Some(RECEIPT_SEAL_FAILED)
+    );
+    // The verdict is stored, just unsealed: never presented as verified.
+    let stored = stored_safety(pool, recipe_id).await?;
+    assert_eq!(stored.receipt_id, None);
+    assert!(stored.evaluation.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn safety_evaluate_degrades_when_the_gateway_answers_500() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_recipe_needing_a_seal(&pool, &owner).await?;
+    let server = MockServer::start();
+    let receipt = server.mock(|when, then| {
+        when.method(httpmock::Method::POST).path(RECEIPT_PATH);
+        then.status(500).body("gateway exploded");
+    });
+    let state = app_state_with_sealer(
+        &pool,
+        &owner,
+        http_sealer(&server, Duration::from_secs(10))?,
+    )?;
+
+    // A 5xx from the real gateway is a NexusError::Upstream: the endpoint
+    // degrades exactly like the fake-sealer case, through the real transport.
+    let response = post_evaluate(&state, recipe_id).await?;
+    receipt.assert_calls(1);
+    assert_seal_failed(response, &pool, recipe_id).await?;
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn safety_evaluate_degrades_when_the_gateway_times_out() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_recipe_needing_a_seal(&pool, &owner).await?;
+    let server = MockServer::start();
+    let _receipt = server.mock(|when, then| {
+        when.method(httpmock::Method::POST).path(RECEIPT_PATH);
+        then.status(200).delay(Duration::from_secs(5));
+    });
+    // The client gives up long before the mock answers: a real timeout,
+    // mapped to NexusError::Timeout and degraded like any seal failure.
+    let state = app_state_with_sealer(
+        &pool,
+        &owner,
+        http_sealer(&server, Duration::from_millis(300))?,
+    )?;
+
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_seal_failed(response, &pool, recipe_id).await?;
 
     cleanup_account(&pool, &owner).await?;
     Ok(())

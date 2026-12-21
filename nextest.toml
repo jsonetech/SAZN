@@ -1,0 +1,37 @@
+# cargo-nextest configuration (optional tooling).
+#
+# scripts/ci.ps1 keeps running `cargo test`: BLUEPRINT §3.4 fixes the six DoD
+# commands and nextest is not one of them.
+#
+# Usage:
+#   cargo nextest run --workspace                  # default profile
+#   cargo nextest run --workspace --profile ci     # CI mirror
+#   cargo nextest run --workspace --profile slow   # serial debugging
+#
+# `cargo nextest run` does not run doctests; they stay on `cargo test`.
+
+[profile.default]
+# One failure stops the run, exactly like cargo test.
+fail-fast = true
+retries = 0
+# The parallelism cargo test already uses.
+test-threads = "num-cpus"
+# A test still running after two minutes is slow and gets reported; after
+# four it is killed as hung. No test in the suite is near that today.
+slow-timeout = { period = "120s", terminate-after = 2 }
+
+[profile.ci]
+# Same tests, quieter output, one retry for the DB-backed integration tests
+# that can lose a connection under load. An assertion failure still fails
+# the run (the retry is reported).
+fail-fast = true
+retries = 1
+status-level = "fail"
+final-status-level = "fail"
+
+[profile.slow]
+# Debugging profile: one test at a time, no timeout kill, keep going after a
+# failure so the whole picture is visible.
+fail-fast = false
+test-threads = 1
+slow-timeout = { period = "600s" }
