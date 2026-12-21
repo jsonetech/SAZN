@@ -16,6 +16,7 @@ members = [
     "crates/sazn-client",     # estado local, IndexedDB, cola de sync (wasm)
     "crates/sazn-web",        # Leptos SSR + hydrate
     "crates/sazn-nexus",      # cliente HTTP del trust layer
+    "crates/sazn-mcp",        # MCP server over stdio: public tools only, no secrets
     "xtask",                  # gates de arquitectura
 ]
 

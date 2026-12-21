@@ -50,6 +50,7 @@ SAZN is a cooking app with verifiable food-safety verdicts. The docs are the com
 - [x] T29 - R28: SAZN×NexusZT spec slice 4 - nexus `post_receipt` sealing client and server-side Verified Cook receipt derivation (`issue()` from stored facts, `ReceiptSealer`, migration 0008; ADR-0025); branch `feat/verified-cook-receipt`.
 - [x] T30 - R29: SAZN×NexusZT spec slice 5 - `nexus-acp` pin 7997a4d, config-gated sealer in the server and production caller of `issue()` from `POST /api/verified-cooks` (ADR-0026); branch `feat/issue-production-caller`.
 - [x] T31 - R30: receipt kind codes aligned with the upstream `nexus-acp` registry (`VerifiedCook` = 6, SAZN-only kinds 100-106) and `nexus-acp` pin bumped to 7ecc7b4 (ADR-0027).
+- [x] T32 - R31: MCP stdio server in Rust (`sazn-mcp`: JSON-RPC 2.0 initialize/ping/tools, public-only tools over `sazn-core` and `sazn-receipt`, ADR-0028); branch `feat/mcp-server`.
 
 ## Route per task
 | Task | Route | Trigger evidence |
@@ -99,4 +100,4 @@ Every task closes only when its phase gate passes:
 - 2026-12-21: T31 done: NexusZT admitted `VerifiedCook` (PR #59); `ReceiptKind::VerifiedCook` is now code 6 (upstream registry), SAZN-only kinds moved to the private range 100-106 (upstream owns 1 Decision, 2 Observation, 3 AuditGap, 6 VerifiedCook), `nexus-acp` pin bumped to 7ecc7b4 (NexusZT HEAD via git ls-remote), `sazn-nexus` request test and the `verified_cook_receipt` module docs updated; `ci: OK` (ADR-0027).
 
 ## Next step
-T26-T31 done (ADR-0021..0027); main delivered. Remaining items are product decisions (prices, grace period, license) and blocked seams (rexie/network, browser E2E, OIDC login config) - see docs/STATE.md.
+T32 done (ADR-0028): Rust MCP stdio server in `sazn-mcp` on `feat/mcp-server`. T26-T31 done (ADR-0021..0027); main delivered. Remaining items are product decisions (prices, grace period, license) and blocked seams (rexie/network, browser E2E, OIDC login config) - see docs/STATE.md.
