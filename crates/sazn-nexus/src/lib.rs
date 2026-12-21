@@ -12,7 +12,9 @@ pub mod client;
 pub mod error;
 pub mod transport;
 
-pub use client::{ErrorBody, ErrorEnvelope, NexusClient, ReceiptAck, ReceiptRequest, RECEIPT_PATH};
+pub use client::{
+    ErrorBody, ErrorEnvelope, NexusClient, ReceiptAck, ReceiptRequest, SealedReceipt, RECEIPT_PATH,
+};
 pub use error::NexusError;
 pub use transport::{
     HttpRequest, HttpResponse, ReqwestTransport, Transport, TransportError, TransportFuture,

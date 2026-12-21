@@ -1,0 +1,12 @@
+-- The sealed safety receipt behind a stored evaluation.
+--
+-- `recipes.safety_evaluation` is the verdict and `safety_engine_version` /
+-- `safety_knowledge_version` describe the engine that produced it, but none of
+-- them identifies the NexusZT receipt that chained it. A Verified Cook
+-- attestation links the safety receipt that made the cook possible
+-- (`sazn_receipt::payloads::VerifiedCookAttestation::safety_receipt_id`), and
+-- that id is a server fact: it comes from the sidecar's sealed response, never
+-- from a request. The (pending) caller that persists an evaluation writes it
+-- here together with the verdict and the constraints snapshot; until then the
+-- column stays NULL and issuing a Verified Cook receipt refuses (fail closed).
+ALTER TABLE recipes ADD COLUMN safety_receipt_id BYTEA;

@@ -16,6 +16,9 @@ sazn-kkg = { path = "../sazn-kkg", version = "0.1" }
 sazn-safety = { path = "../sazn-safety", version = "0.1" }
 # Wire DTOs: the server answers with the same contract the client deserializes.
 sazn-proto = { path = "../sazn-proto", version = "0.1" }
+# Receipt types and the NexusZT sidecar client: Verified Cook attestations.
+sazn-receipt = { path = "../sazn-receipt", version = "0.1" }
+sazn-nexus = { path = "../sazn-nexus", version = "0.1" }
 axum = { workspace = true }
 chrono = { workspace = true }
 governor = { workspace = true }

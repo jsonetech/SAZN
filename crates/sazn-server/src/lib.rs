@@ -28,5 +28,6 @@ pub mod state;
 pub mod tally;
 pub mod telemetry;
 pub mod tts;
+pub mod verified_cook_receipt;
 pub mod verified_cooks;
 pub mod voice;
