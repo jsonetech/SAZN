@@ -669,6 +669,81 @@ main {
   color: var(--text-muted);
 }
 
+/* -- Verification seal ---------------------------------------------------- */
+
+.verification-seal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.verification-seal__head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  color: var(--text-secondary);
+}
+
+.verification-seal__title {
+  margin: 0;
+  font-size: var(--fs-title3);
+}
+
+.verification-seal__facts {
+  display: grid;
+  gap: var(--sp-3);
+  margin: 0;
+}
+
+.verification-seal__fact {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.verification-seal__fact dt {
+  color: var(--text-muted);
+  font-size: var(--fs-footnote);
+}
+
+.verification-seal__fact dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+}
+
+.verification-seal__id {
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--surface-inset);
+  border-radius: var(--radius-control);
+}
+
+.verification-seal__copy {
+  min-height: var(--target-touch);
+}
+
+.verification-seal__anchor[data-anchored="true"] {
+  color: var(--success);
+}
+
+.verification-seal__anchor[data-anchored="false"] {
+  color: var(--text-muted);
+}
+
+.verification-seal__limit {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.verification-seal__download {
+  align-self: flex-start;
+  min-height: var(--target-touch);
+  display: inline-flex;
+  align-items: center;
+  color: var(--brand-text);
+}
+
 /* -- Servings ------------------------------------------------------------- */
 
 .servings {
