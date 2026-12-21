@@ -3482,6 +3482,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sazn-mcp"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "sazn-core",
+ "sazn-receipt",
+ "serde_json",
+]
+
+[[package]]
 name = "sazn-nexus"
 version = "0.1.0"
 dependencies = [

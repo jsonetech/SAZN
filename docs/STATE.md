@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: alineación de kind codes con el registro de NexusZT (`VerifiedCook` = 6) y pin `nexus-acp` `7ecc7b4` | Última verificación: 2026-12-21
+- Fase actual: servidor MCP en Rust (`sazn-mcp`) en `feat/mcp-server` | Última verificación: 2026-12-22
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std

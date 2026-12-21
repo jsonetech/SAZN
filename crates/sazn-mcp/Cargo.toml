@@ -1,0 +1,25 @@
+[package]
+name = "sazn-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN MCP server: public cooking tools over stdio JSON-RPC 2.0."
+
+[dependencies]
+# Public crates only. The secret crates (sazn-kkg, sazn-safety) must never be
+# linked into this process: see the crate docs for the tool policy.
+sazn-core = { path = "../sazn-core", version = "0.1" }
+sazn-receipt = { path = "../sazn-receipt", version = "0.1" }
+# `std` is enabled here: this server runs on the host, never in the browser.
+serde_json = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+# Signs the receipt fixture of the verify_bundle tests, exactly like
+# sazn-receipt's own dev-dependency. Test-only, never in the shipped binary.
+ed25519-dalek = { workspace = true }
+
+[lints]
+workspace = true
