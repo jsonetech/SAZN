@@ -451,6 +451,10 @@ const ES: &[Entry] = &[
         "review.requires_cook",
         "Solo puede reseñar un hogar que ya la cocinó.",
     ),
+    (
+        "review.local_progress_hint",
+        "Cocinaste en este dispositivo: es solo una pista. La reseña depende de tu cocción verificada en el servidor.",
+    ),
     ("review.empty_title", "Todavía no hay reseñas"),
     ("review.empty_body", "Sé el primero en cocinarla y contar qué tal."),
     ("review.loading", "Cargando reseñas"),
@@ -778,6 +782,10 @@ const CA: &[Entry] = &[
     (
         "review.requires_cook",
         "Només pot ressenyar una llar que ja l'ha cuinada.",
+    ),
+    (
+        "review.local_progress_hint",
+        "Has cuinat en aquest dispositiu: és només una pista. La ressenya depèn de la teva cocció verificada al servidor.",
     ),
     ("review.empty_title", "Encara no hi ha ressenyes"),
     (
@@ -1112,6 +1120,10 @@ const EN: &[Entry] = &[
     (
         "review.requires_cook",
         "Only a household that cooked it can review.",
+    ),
+    (
+        "review.local_progress_hint",
+        "You cooked on this device: that is only a hint. Reviewing depends on your verified cook on the server.",
     ),
     ("review.empty_title", "No reviews yet"),
     ("review.empty_body", "Be the first to cook it and tell how it went."),

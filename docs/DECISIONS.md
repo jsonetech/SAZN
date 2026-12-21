@@ -32,6 +32,7 @@ ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflic
 - **Decisión:** dejar la dependencia comentada con `⚠️ VERIFICAR`; `sazn-receipt` arranca vacío.
 - **Consecuencias:** 🔴 bloquea R8. Si solo existe por path/git, es decisión humana cómo fijarla (tag, pin de commit).
 - **Resolución (2026-12-19):** el humano eligió path local. Se usa `nexus-acp = { path = "C:/Users/sonet/Documents/GitHub/NexusZT/crates/nexus-acp", version = "0.1" }` (v0.1.0, Apache-2.0). Es la única copia en la máquina. Desbloquea R8; el path es específico de esta máquina y debe documentarse para otros entornos.
+- **Actualización (2026-12-21):** una revisión externa señaló que el path local no es reproducible por terceros y que TRUST.md seguía diciendo «sin resolver». Se reemplaza por el pin de git: `nexus-acp = { git = "https://github.com/jsonetech/NexusZT", rev = "8b11b467d1cb", version = "0.1" }`, verificado compilando `cargo check -p sazn-nexus -p sazn-receipt`. La licencia Apache-2.0 ya está permitida por deny.toml.
 
 ## ADR-0007 · Leptos 0.7 marcado para verificar
 - **Contexto:** el template fija `leptos = "0.7"` sin confirmar la versión estable actual.
@@ -77,4 +78,14 @@ ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflic
 - **Contexto:** `cargo fmt --all` también recorre la dependencia local por ruta `nexus-acp` (checkout de NexusZT con archivos CRLF), así que el gate de formato falla por un repo externo que no controlamos.
 - **Decisión:** `scripts/ci.ps1` formatea solo los paquetes de SAZN con `-p` explícitos; el checkout externo no se modifica.
 - **Consecuencias:** el gate sigue siendo estricto para nuestro código; al agregar un paquete al workspace hay que sumarlo a la lista del script.
+
+## ADR-0016 - Fuente git permitida para `nexus-acp`
+- **Contexto:** el pin de git de `nexus-acp` (ADR-0006, actualización 2026-12-21) hace que `cargo deny check sources` falle: `deny.toml` usa `unknown-git = "deny"` y no había ninguna fuente git permitida.
+- **Decisión:** agregar `allow-git = ["https://github.com/jsonetech/NexusZT"]` en `[sources]` de `deny.toml`; cualquier otra fuente git sigue prohibida.
+- **Consecuencias:** la cadena de suministro queda acotada a un repo conocido y pineado por rev; nuevas fuentes git requieren otra entrada acá.
+
+## ADR-0017 - Verified Cook como hecho del servidor
+- **Contexto:** `verified_cooks` no tenía vínculo con la cuenta y el gate de "Verified Cook" vivía solo en la UI: un cliente podía fabricarlo (misma clase de defecto que el motor de seguridad en el teléfono de SAZ-N).
+- **Decisión:** `0004_verified_cooks_account.sql` agrega `uid` (FK a usuarios, ON DELETE CASCADE) a `verified_cooks`; `POST /api/reviews` exige un cook verificado del servidor (`completed` + `all_members_safe` + `feedback_present`) y responde 403 `VERIFIED_COOK_REQUIRED` si falta; `POST /api/verified-cooks` crea el registro verificando que la receta exista, sea del llamador y que la evaluación de seguridad almacenada tenga a todos los miembros SAFE; `RecipeDetail.review` expone `ReviewEligibility { recipe_ref, can_review }` y la UI solo muestra el formulario con `can_review`. La identidad de receta es el UUID canónico de `recipes.id` hasta que los espacios de id converjan.
+- **Consecuencias:** `completed` y `feedback_present` siguen siendo afirmaciones del cliente (Cook Mode corre offline, no hay sesión de cocción persistida en el servidor); la membresía del hogar no está modelada: solo el dueño de la receta puede registrar un cook hasta que exista tabla de hogar/miembros. Todo documentado en `verified_cooks.rs`.
 

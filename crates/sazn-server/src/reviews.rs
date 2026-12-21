@@ -13,9 +13,15 @@
 //! - No CSRF token is needed while the only credential is an explicit
 //!   header: a cross-site form cannot set it.
 //! - The Verified Cook gate (DESIGN A.5.3, "solo quien tiene Verified Cook
-//!   puede valorar") stays in the review screen (`can_review`):
-//!   `verified_cooks` has no link to the account yet, so the server cannot
-//!   re-check it. When households land in the schema, the check moves here.
+//!   puede valorar") is enforced here, by the server: the authenticated
+//!   account must have a Verified Cook of the recipe (see
+//!   [`crate::verified_cooks`]). A client-supplied reference is only an
+//!   identifier; no field of the body can claim "verified".
+//! - The recipe reference is the canonical UUID text of `recipes.id`, the only
+//!   recipe identity the server has today. The numeric `RecipeId` of
+//!   `sazn-core` has not converged with it yet (migration 0003's note), so a
+//!   reference in any other form names no server recipe and gets the same
+//!   typed refusal.
 //!
 //! One review per account and recipe: a second submission replaces the first.
 //! The review text is user content: it is never logged.
@@ -36,6 +42,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::state::AppState;
+use crate::verified_cooks::{self, VERIFIED_COOK_REQUIRED};
 
 /// Longest accepted review text, in bytes (mirrored by the migration check).
 pub const MAX_REVIEW_TEXT_BYTES: usize = sazn_proto::ReviewDraft::MAX_TEXT_BYTES;
@@ -156,21 +163,47 @@ fn form_fields(body: &[u8]) -> BTreeMap<String, String> {
     fields
 }
 
+/// Parses a recipe reference into the server recipe id.
+///
+/// The reference is the UUID text of `recipes.id`; surrounding whitespace and
+/// the alternative UUID spellings are accepted because they all name the same
+/// recipe. Anything else (`"42"`, an empty string, arbitrary text) names no
+/// server recipe and therefore can never have a Verified Cook.
+fn recipe_id_of(reference: &str) -> Option<Uuid> {
+    Uuid::parse_str(reference.trim()).ok()
+}
+
+/// The typed refusal of a review without a Verified Cook.
+fn verified_cook_required() -> AppError {
+    AppError::Forbidden {
+        code: VERIFIED_COOK_REQUIRED,
+        detail: "a review requires a Verified Cook of the recipe".to_owned(),
+    }
+}
+
 /// Stores the review (one per account and recipe) and returns it.
 ///
 /// A second submission for the same recipe updates the first: rating and text
-/// are replaced while the original publication instant is kept.
+/// are replaced while the original publication instant is kept. The reference
+/// is stored in canonical UUID text.
 ///
 /// # Errors
 ///
-/// Returns [`AppError::NotFound`] when the account does not exist and
-/// [`AppError::Database`] when Postgres fails.
+/// Returns [`AppError::NotFound`] when the account does not exist,
+/// [`AppError::Forbidden`] when the account has no Verified Cook of the recipe,
+/// and [`AppError::Database`] when Postgres fails.
 pub async fn store(pool: &PgPool, uid: &str, input: &ReviewInput) -> Result<Review, AppError> {
     let alias: String = sqlx::query_scalar("SELECT alias FROM users WHERE uid = $1")
         .bind(uid)
         .fetch_optional(pool)
         .await?
         .ok_or(AppError::NotFound)?;
+    // The gate is server truth: the account's own Verified Cook of this recipe.
+    let recipe_id = recipe_id_of(&input.recipe_ref).ok_or_else(verified_cook_required)?;
+    if !verified_cooks::has_verified_cook(pool, uid, recipe_id).await? {
+        return Err(verified_cook_required());
+    }
+    let recipe_ref = recipe_id.to_string();
     let rating_centi = i16::try_from(input.rating.value()).map_err(|_| AppError::BadRequest {
         detail: format!(
             "rating must be an integer between 0 and {} centi-stars",
@@ -187,7 +220,7 @@ pub async fn store(pool: &PgPool, uid: &str, input: &ReviewInput) -> Result<Revi
     )
     .bind(Uuid::new_v4())
     .bind(uid)
-    .bind(&input.recipe_ref)
+    .bind(&recipe_ref)
     .bind(rating_centi)
     .bind(&input.text)
     .fetch_one(pool)
@@ -337,5 +370,29 @@ mod tests {
         assert_eq!(input.map(|input| input.text).ok(), Some("hi".to_owned()));
         let without = ReviewInput::parse(Some(FORM), b"recipe_id=1&rating=100");
         assert_eq!(without.map(|input| input.text).ok(), Some(String::new()));
+    }
+
+    #[test]
+    fn only_a_server_recipe_uuid_names_a_recipe() {
+        let canonical = "8f14e45f-ceea-467f-8d1a-1b2c3d4e5f60";
+        for spelling in [
+            canonical.to_owned(),
+            canonical.to_uppercase(),
+            format!("  {canonical}  "),
+            format!("{{{canonical}}}"),
+        ] {
+            assert!(super::recipe_id_of(&spelling).is_some(), "{spelling}");
+        }
+        // The numeric core id and arbitrary text have no server recipe.
+        for rejected in ["42", "", "   ", "recipe-42", "not-a-uuid"] {
+            assert_eq!(super::recipe_id_of(rejected), None, "{rejected}");
+        }
+    }
+
+    #[test]
+    fn the_gate_refusal_is_a_typed_403() {
+        let error = super::verified_cook_required();
+        assert_eq!(error.status(), axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(error.code(), "VERIFIED_COOK_REQUIRED");
     }
 }

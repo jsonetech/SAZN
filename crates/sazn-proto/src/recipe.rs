@@ -170,6 +170,19 @@ pub struct RecipeSummary {
     pub rating: Option<CentiStars>,
 }
 
+/// Server-owned review eligibility of one recipe for the authenticated
+/// account.
+///
+/// The UI renders the review form from this value and nothing else: local
+/// cooking progress may be shown as a hint, but it can never turn the form on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewEligibility {
+    /// Canonical server reference of the recipe, echoed by the review form.
+    pub recipe_ref: String,
+    /// The authenticated account has a Verified Cook of this recipe.
+    pub can_review: bool,
+}
+
 /// Everything the recipe detail screen shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipeDetail {
@@ -185,6 +198,8 @@ pub struct RecipeDetail {
     pub evaluation: Option<SafetyEvaluation>,
     /// Aggregate reviews.
     pub reviews: ReviewSummary,
+    /// Whether this account may review, computed by the server.
+    pub review: ReviewEligibility,
 }
 
 #[cfg(test)]
@@ -197,7 +212,7 @@ mod tests {
 
     use super::{
         Difficulty, HouseholdSafety, Ingredient, RecipeDetail, RecipeMetadata, RecipeSummary,
-        ReviewSummary, ScalingHint, Step,
+        ReviewEligibility, ReviewSummary, ScalingHint, Step,
     };
     use crate::safety::{
         MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness,
@@ -250,6 +265,10 @@ mod tests {
                 average: CentiStars::new(450).ok(),
                 count: 3,
             },
+            review: ReviewEligibility {
+                recipe_ref: "8f14e45f-ceea-467f-8d1a-1b2c3d4e5f60".into(),
+                can_review: true,
+            },
         }
     }
 
@@ -260,6 +279,7 @@ mod tests {
             unreachable!("detail must serialize");
         };
         assert!(json.contains("\"vcr\":20"));
+        assert!(json.contains("\"can_review\":true"));
         let Ok(back) = serde_json::from_str::<RecipeDetail>(&json) else {
             unreachable!("detail must deserialize");
         };

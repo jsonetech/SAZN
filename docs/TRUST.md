@@ -13,4 +13,4 @@
   nunca a `Safe`.
 
 ## Estado
-- `nexus-acp`: fuente sin resolver (crates.io/tag/path) → ADR-0006, bloquea R8.
+- `nexus-acp`: resuelto por pin de git (ADR-0006): `git = "https://github.com/jsonetech/NexusZT"`, `rev = "8b11b467d1cb"`, `version = "0.1"` en el `Cargo.toml` raíz.

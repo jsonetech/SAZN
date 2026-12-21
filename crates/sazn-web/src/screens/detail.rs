@@ -137,10 +137,14 @@ fn safety_panel(
 }
 
 /// Reviews summary with a link to the review screen.
+///
+/// The link is rendered only when the server says the account may review
+/// ([`sazn_proto::ReviewEligibility`]): the client never guesses it.
 fn reviews_section(
     locale: Locale,
     summary: sazn_proto::ReviewSummary,
     review_href: String,
+    can_review: bool,
 ) -> impl IntoView {
     let aggregate = summary.average.map_or_else(
         || view! { <p class="data-small">{tr("detail.reviews_none")}</p> }.into_any(),
@@ -158,11 +162,14 @@ fn reviews_section(
             .into_any()
         },
     );
+    let write = can_review.then(|| {
+        view! { <a class="button" href=review_href>{tr("detail.review")}</a> }
+    });
     view! {
         <section class="detail-section" aria-labelledby="reviews-title">
             <h2 id="reviews-title" class="detail-section__title">{tr("detail.reviews")}</h2>
             {aggregate}
-            <a class="button" href=review_href>{tr("detail.review")}</a>
+            {write}
         </section>
     }
 }
@@ -176,6 +183,7 @@ fn detail_content(detail: RecipeDetail, servings: u32, locale: Locale) -> impl I
         household,
         evaluation,
         reviews,
+        review,
     } = detail;
     let original_servings = summary.metadata.servings;
     let recipe_href = format!("/recipe/{}", summary.id.0);
@@ -210,7 +218,7 @@ fn detail_content(detail: RecipeDetail, servings: u32, locale: Locale) -> impl I
         .map(|(index, step)| view! { <StepRow index=index step=step/> })
         .collect_view();
     let safety = safety_panel(summary.vcr, household, evaluation.as_ref());
-    let reviews = reviews_section(locale, reviews, review_href.clone());
+    let reviews = reviews_section(locale, reviews, review_href.clone(), review.can_review);
     view! {
         <article class="detail-content">
             <header class="detail-hero clay-panel">

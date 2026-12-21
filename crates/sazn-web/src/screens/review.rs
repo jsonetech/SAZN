@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use sazn_core::ids::RecipeId;
 use sazn_core::num::CentiStars;
-use sazn_proto::{Review, ReviewSummary};
+use sazn_proto::{Review, ReviewEligibility, ReviewSummary};
 
 use crate::components::icon::{Icon, IconName};
 use crate::components::{
@@ -21,8 +21,11 @@ pub fn ReviewScreen(
     recipe_id: RecipeId,
     /// Title of the recipe.
     recipe_title: String,
-    /// Whether the household has a verified cook for it.
-    can_review: bool,
+    /// Server review eligibility (`RecipeDetail::review`).
+    eligibility: ReviewEligibility,
+    /// Local cooking progress, display only: it can never enable the form.
+    #[prop(default = false)]
+    local_progress_hint: bool,
     /// Aggregate rating.
     summary: ReviewSummary,
     /// Published reviews.
@@ -34,7 +37,15 @@ pub fn ReviewScreen(
     let recipe_href = format!("/recipe/{}", recipe_id.0);
     let heading = t_args(locale, "review.title", &[("recipe", &recipe_title)]);
     let list = || view! { <ReviewList summary=summary reviews=reviews.clone()/> };
-    let pane = || view! { <ReviewPane recipe_id=recipe_id can_review=can_review selected=selected_rating/> };
+    let pane = || {
+        view! {
+            <ReviewPane
+                eligibility=eligibility.clone()
+                local_progress_hint=local_progress_hint
+                selected=selected_rating
+            />
+        }
+    };
     let content = match &state {
         ScreenState::Loading => view! {
             <div class="review-loading" aria-busy="true" aria-label=tr("review.loading")>

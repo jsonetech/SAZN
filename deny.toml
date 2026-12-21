@@ -28,3 +28,5 @@ wildcards = "deny"
 # No dependencies from unknown registries or unknown git remotes.
 unknown-registry = "deny"
 unknown-git = "deny"
+# The NexusZT git source is explicitly allowed (ADR-0006 resolution, 2026-12-21).
+allow-git = ["https://github.com/jsonetech/NexusZT"]
