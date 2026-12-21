@@ -86,15 +86,31 @@ pub struct SafetyEvaluateRequest {
     pub recipe_id: Uuid,
 }
 
-/// Provisional response until the engine is wired through `sazn-proto` DTOs.
+/// Result of one safety evaluation.
+///
+/// `evaluation` is the document stored in `recipes.safety_evaluation`, so the
+/// caller sees exactly what the Verified Cook gate will later read. When no
+/// receipt sealer is configured, `receipt_id_hex` is absent and
+/// `receipt_absent_reason` says why: the verdict is stored unsealed and cannot
+/// back a Verified Cook attestation until the deployment configures the
+/// `NexusZT` sidecar and the recipe is evaluated again.
 #[derive(Debug, Clone, Serialize)]
 pub struct SafetyEvaluateResponse {
     /// Recipe that was addressed.
     pub recipe_id: Uuid,
     /// Policy outcome. `allowed` by RS-09: safety is never gated.
     pub policy: &'static str,
-    /// Engine status.
-    pub evaluation: &'static str,
+    /// The stored verdict, one entry per household member.
+    pub evaluation: sazn_proto::SafetyEvaluation,
+    /// Knowledge version used to resolve the ingredients.
+    pub knowledge_version: String,
+    /// Hex id of the sealed receipt backing the stored verdict, when one
+    /// exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_id_hex: Option<String>,
+    /// Why no receipt id is present, when none is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_absent_reason: Option<&'static str>,
 }
 
 /// Request body for URL import.
@@ -170,17 +186,26 @@ pub async fn usage(
 
 /// Evaluates a recipe's safety. Never gated (RS-09).
 ///
-/// Provisional: the engine is not wired, so this endpoint computes and stores
-/// nothing. It does not call `constraints::record_evaluation_snapshot`
-/// either: stamping today's constraint snapshot onto an older stored
-/// evaluation would claim it read constraints it never saw. The stored
-/// evaluation, its engine and knowledge versions and its sealed receipt id
-/// still have no production writer.
+/// The whole pipeline runs server-side
+/// ([`crate::safety_evaluation::evaluate_and_store`]): the authorized recipe's
+/// stored ingredients and steps are read, ingredients are resolved through the
+/// KKG, the household members and their stored constraints are loaded, the
+/// engine computes the verdict, and one transaction stores the verdict, its
+/// engine and knowledge versions, the constraint snapshot it read and (when a
+/// sealer is configured) the sealed receipt id. Without a sealer the response
+/// reports the unsealed degradation.
+///
+/// The recipe is authorized here: its owner, or a member of its household.
+/// Anything else is the same `404` as a missing recipe.
 ///
 /// # Errors
 ///
-/// Returns `400` for a malformed body and `404`/`503` when the user cannot be
-/// loaded.
+/// Returns `400` for a malformed body, `401` without a valid token, `404` when
+/// the user or recipe does not exist or the caller cannot see it, `422` when
+/// the stored recipe or household data cannot be read as safety input, `403`
+/// when a configured sealer cannot attest the recipe, `502`/`503`/`504` when
+/// the sealer fails, `409` when the recipe changed during the evaluation, and
+/// `503` when Postgres is unreachable.
 pub async fn safety_evaluate(
     State(state): State<Arc<AppState>>,
     AuthUser { subject }: AuthUser,
@@ -199,11 +224,15 @@ pub async fn safety_evaluate(
             })
         }
     }
-    // The R5 engine is wired in once the wire DTOs exist in `sazn-proto`.
+    let outcome =
+        crate::safety_evaluation::evaluate_and_store(&state, &subject, request.recipe_id).await?;
     Ok(Json(SafetyEvaluateResponse {
         recipe_id: request.recipe_id,
         policy: "allowed",
-        evaluation: "pending_engine_wiring",
+        evaluation: outcome.evaluation,
+        knowledge_version: outcome.knowledge_version,
+        receipt_id_hex: outcome.receipt_id_hex,
+        receipt_absent_reason: outcome.receipt_absent_reason,
     }))
 }
 

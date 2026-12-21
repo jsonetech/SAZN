@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use sazn_core::num::{ConfidenceBp, MicroUsd};
 use sazn_nexus::{NexusError, SealedReceipt};
 use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
@@ -33,6 +33,7 @@ use sazn_server::layers::rate_limit::RateLimitState;
 use sazn_server::policy::PolicyEngine;
 use sazn_server::realtime::Notifier;
 use sazn_server::router::router;
+use sazn_server::safety_evaluation::{EVALUATION_INPUT_UNREADABLE, RECEIPT_UNSEALED};
 use sazn_server::ssrf::{
     HickoryHostResolver, ReqwestTransport, SafeFetcher, SsrfPolicy, FETCH_TIMEOUT, MAX_BODY_BYTES,
 };
@@ -3299,6 +3300,557 @@ async fn a_failed_seal_is_a_503_and_records_nothing() -> Result<(), Box<dyn Erro
             .fetch_one(&pool)
             .await?;
     assert_eq!(stored, 0, "a failed seal records nothing");
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+/// One authenticated safety-evaluation request.
+fn evaluate_request(recipe_id: Uuid) -> Result<Request<Body>, Box<dyn Error>> {
+    authed_request(
+        "POST",
+        "/api/safety/evaluate",
+        Some(format!("{{\"recipe_id\":\"{recipe_id}\"}}")),
+    )
+}
+
+/// Posts one safety evaluation through the router.
+async fn post_evaluate(
+    state: &Arc<AppState>,
+    recipe_id: Uuid,
+) -> Result<axum::response::Response, Box<dyn Error>> {
+    Ok(router(Arc::clone(state))
+        .oneshot(evaluate_request(recipe_id)?)
+        .await?)
+}
+
+/// Safety columns of one stored recipe.
+#[derive(Debug)]
+struct StoredSafety {
+    evaluation: Option<serde_json::Value>,
+    engine_version: Option<String>,
+    knowledge_version: Option<String>,
+    receipt_id: Option<Vec<u8>>,
+    snapshot_at: Option<DateTime<Utc>>,
+    rts_label: Option<String>,
+    rev: i32,
+}
+
+/// Reads the safety columns of one stored recipe.
+async fn stored_safety(pool: &PgPool, recipe_id: Uuid) -> Result<StoredSafety, Box<dyn Error>> {
+    let row = sqlx::query(
+        "SELECT safety_evaluation, safety_engine_version, safety_knowledge_version, \
+         safety_receipt_id, constraints_snapshot_at, rts_label, rev \
+         FROM recipes WHERE id = $1",
+    )
+    .bind(recipe_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(StoredSafety {
+        evaluation: row.try_get("safety_evaluation")?,
+        engine_version: row.try_get("safety_engine_version")?,
+        knowledge_version: row.try_get("safety_knowledge_version")?,
+        receipt_id: row.try_get("safety_receipt_id")?,
+        snapshot_at: row.try_get("constraints_snapshot_at")?,
+        rts_label: row.try_get("rts_label")?,
+        rev: row.try_get("rev")?,
+    })
+}
+
+/// Sets the stored checksum of a recipe (a hex SHA-256 for attestations).
+async fn set_checksum(
+    pool: &PgPool,
+    recipe_id: Uuid,
+    checksum: &str,
+) -> Result<(), Box<dyn Error>> {
+    sqlx::query("UPDATE recipes SET checksum = $2 WHERE id = $1")
+        .bind(recipe_id)
+        .bind(checksum)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Stored ingredient/step content of a recipe.
+fn safety_content(ingredients: &serde_json::Value, steps: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "ingredients": ingredients, "steps": steps })
+}
+
+/// Statuses of a stored or returned evaluation, sorted for set comparison.
+fn statuses_of(evaluation: &serde_json::Value) -> Vec<String> {
+    let mut statuses: Vec<String> = evaluation
+        .pointer("/by_member")
+        .and_then(serde_json::Value::as_array)
+        .map(|members| {
+            members
+                .iter()
+                .filter_map(|member| {
+                    member
+                        .pointer("/status")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    statuses.sort();
+    statuses
+}
+
+#[tokio::test]
+async fn safety_evaluate_stores_the_verdict_versions_and_snapshot() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let member = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    add_household_member(&pool, household, &member).await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Evaluable", Some(household)).await?;
+    set_content(
+        &pool,
+        recipe_id,
+        safety_content(
+            &serde_json::json!([
+                {"name": "gambas", "confidence_bp": 10000},
+                {"name": "arroz", "confidence_bp": 9500}
+            ]),
+            &serde_json::json!([{"text": "Saltear las gambas con arroz"}]),
+        ),
+    )
+    .await?;
+    let older = (Utc::now() - chrono::Duration::hours(2)).trunc_subsecs(6);
+    let newer = (Utc::now() - chrono::Duration::minutes(30)).trunc_subsecs(6);
+    insert_constraint(
+        &pool,
+        household,
+        &owner,
+        "allergy",
+        4,
+        Some("crustaceans"),
+        older,
+    )
+    .await?;
+    insert_constraint(
+        &pool,
+        household,
+        &member,
+        "medical",
+        5,
+        Some("gluten"),
+        newer,
+    )
+    .await?;
+    let snapshot_before = constraints_snapshot_at(&pool, household).await?;
+    assert_eq!(snapshot_before, Some(newer));
+
+    let state = app_state(&pool, &owner)?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await?;
+    assert_eq!(
+        body.pointer("/policy").and_then(serde_json::Value::as_str),
+        Some("allowed")
+    );
+    assert_eq!(
+        body.pointer("/knowledge_version")
+            .and_then(serde_json::Value::as_str),
+        Some("kkg-1.0.0")
+    );
+    // The crustacean allergy warns the owner; the member is safe.
+    let Some(evaluation) = body.pointer("/evaluation") else {
+        return Err("the response carries the evaluation".into());
+    };
+    assert_eq!(statuses_of(evaluation), vec!["safe", "warning"]);
+    // No sealer is configured: the degradation is reported, never silent.
+    assert_eq!(body.pointer("/receipt_id_hex"), None);
+    assert_eq!(
+        body.pointer("/receipt_absent_reason")
+            .and_then(serde_json::Value::as_str),
+        Some(RECEIPT_UNSEALED)
+    );
+
+    // The stored row carries the versions actually read and the snapshot the
+    // request actually saw.
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.engine_version.as_deref(), Some("safety-0.1.0"));
+    assert_eq!(stored.knowledge_version.as_deref(), Some("kkg-1.0.0"));
+    assert_eq!(stored.snapshot_at, snapshot_before);
+    assert_eq!(stored.receipt_id, None);
+    assert_eq!(stored.rts_label.as_deref(), Some("verified"));
+    let stored_evaluation: Option<SafetyEvaluation> = stored
+        .evaluation
+        .clone()
+        .and_then(|value| serde_json::from_value(value).ok());
+    assert_eq!(
+        stored_evaluation.as_ref(),
+        Some(&evaluation_from(evaluation)?)
+    );
+
+    // A constraint declared after the evaluation makes it stale: the gate
+    // comparison is the recorded snapshot against the current maximum.
+    insert_constraint(
+        &pool,
+        household,
+        &owner,
+        "diet",
+        2,
+        Some("gluten"),
+        newer + chrono::Duration::minutes(1),
+    )
+    .await?;
+    assert!(!constraints_are_fresh(
+        stored.snapshot_at,
+        constraints_snapshot_at(&pool, household).await?
+    ));
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &member).await?;
+    Ok(())
+}
+
+/// Parses a wire evaluation document.
+fn evaluation_from(value: &serde_json::Value) -> Result<SafetyEvaluation, Box<dyn Error>> {
+    Ok(serde_json::from_value(value.clone())?)
+}
+
+#[tokio::test]
+async fn safety_evaluate_seals_the_verdict_when_a_sealer_is_configured(
+) -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Sealable", Some(household)).await?;
+    set_content(
+        &pool,
+        recipe_id,
+        safety_content(
+            &serde_json::json!([{"name": "arroz", "confidence_bp": 10000}]),
+            &serde_json::json!([{"text": "Hervir el arroz"}]),
+        ),
+    )
+    .await?;
+    set_checksum(&pool, recipe_id, &"ab".repeat(32)).await?;
+    let sealer = Arc::new(ReceiptFake::ok());
+    let state = app_state_with_sealer(&pool, &owner, sealer.clone())?;
+
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await?;
+    let expected_id = "07".repeat(32);
+    assert_eq!(
+        body.pointer("/receipt_id_hex")
+            .and_then(serde_json::Value::as_str),
+        Some(expected_id.as_str())
+    );
+    assert_eq!(body.pointer("/receipt_absent_reason"), None);
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.receipt_id, Some(vec![7_u8; 32]));
+
+    // The sidecar was asked once, for a safety evaluation, with an
+    // attestation of hashes and counters only.
+    let received = sealer.received();
+    assert_eq!(received.len(), 1);
+    let Some((kind, payload)) = received.first() else {
+        return Err("the sealer must receive one payload".into());
+    };
+    assert_eq!(*kind, ReceiptKind::SafetyEvaluation);
+    assert_eq!(
+        payload.get("engine_version"),
+        Some(&serde_json::json!("safety-0.1.0"))
+    );
+    assert_eq!(
+        payload.get("knowledge_version"),
+        Some(&serde_json::json!("kkg-1.0.0"))
+    );
+    assert_eq!(
+        payload.get("recipe_checksum"),
+        Some(&serde_json::to_value([0xab_u8; 32])?)
+    );
+    assert_eq!(
+        payload.pointer("/tally/members_safe"),
+        Some(&serde_json::json!(1))
+    );
+    assert_eq!(
+        payload.pointer("/tally/members_warning"),
+        Some(&serde_json::json!(0))
+    );
+    assert_eq!(
+        payload
+            .get("household_ref")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(32)
+    );
+    // No member identity, alias, ingredient or allergen travels in it.
+    let text = payload.to_string();
+    assert!(!text.contains(&owner));
+    assert!(!text.contains("arroz"));
+
+    // The stored sealed evaluation now backs a Verified Cook end to end: the
+    // receipt id it persisted is what the cook attestation links.
+    let session = insert_cook_session(
+        &pool,
+        &owner,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    let response = router(app_state_with_sealer(&pool, &owner, sealer.clone())?)
+        .oneshot(verified_cook_request(recipe_id, session, 450)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn safety_evaluate_reports_an_unknown_ingredient_honestly() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Mystery", Some(household)).await?;
+    set_content(
+        &pool,
+        recipe_id,
+        safety_content(
+            &serde_json::json!([{"name": "salsa secreta del abuelo", "confidence_bp": 10000}]),
+            &serde_json::json!([]),
+        ),
+    )
+    .await?;
+    let state = app_state(&pool, &owner)?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await?;
+    let Some(evaluation) = body.pointer("/evaluation") else {
+        return Err("the response carries the evaluation".into());
+    };
+    // Absent proof means Unknown, never Safe by default.
+    assert_eq!(statuses_of(evaluation), vec!["unknown"]);
+    assert_eq!(
+        evaluation
+            .pointer("/rts")
+            .and_then(serde_json::Value::as_str),
+        Some("incomplete")
+    );
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.rts_label.as_deref(), Some("incomplete"));
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn safety_evaluate_is_idempotent_and_reevaluates_after_a_constraint_change(
+) -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Repeatable", Some(household)).await?;
+    set_content(
+        &pool,
+        recipe_id,
+        safety_content(
+            &serde_json::json!([{"name": "arroz", "confidence_bp": 10000}]),
+            &serde_json::json!([{"text": "Hervir el arroz"}]),
+        ),
+    )
+    .await?;
+    set_checksum(&pool, recipe_id, &"ab".repeat(32)).await?;
+    let sealer = Arc::new(ReceiptFake::ok());
+    let state = app_state_with_sealer(&pool, &owner, sealer.clone())?;
+
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(first.rev, 2);
+    assert_eq!(sealer.received().len(), 1);
+
+    // Repeating it reuses the stored verdict and its receipt: no second seal,
+    // no rewrite, no duplicate row.
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await?;
+    let expected_id = "07".repeat(32);
+    assert_eq!(
+        body.pointer("/receipt_id_hex")
+            .and_then(serde_json::Value::as_str),
+        Some(expected_id.as_str())
+    );
+    let second = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(second.rev, 2);
+    assert_eq!(sealer.received().len(), 0);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM recipes WHERE id = $1")
+        .bind(recipe_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(rows, 1);
+    // The evaluate path never records a Verified Cook: its anti-replay index
+    // is untouched.
+    let cooks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE recipe_id = $1")
+        .bind(recipe_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(cooks, 0);
+
+    // A new constraint changes the verdict and its snapshot: the next call
+    // recomputes, reseals and rewrites in place.
+    let declared = (Utc::now() - chrono::Duration::minutes(5)).trunc_subsecs(6);
+    insert_constraint(
+        &pool,
+        household,
+        &owner,
+        "allergy",
+        4,
+        Some("crustaceans"),
+        declared,
+    )
+    .await?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let third = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(third.rev, 3);
+    assert_eq!(third.snapshot_at, Some(declared));
+    assert_eq!(sealer.received().len(), 1);
+    let stored_evaluation: Option<SafetyEvaluation> = third
+        .evaluation
+        .clone()
+        .and_then(|value| serde_json::from_value(value).ok());
+    let Some(stored_evaluation) = stored_evaluation else {
+        return Err("the third call stores its evaluation".into());
+    };
+    assert!(stored_evaluation
+        .by_member
+        .iter()
+        .all(|member| member.status == SafetyStatus::Safe));
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn safety_evaluate_leaves_the_row_untouched_when_the_seal_fails() -> Result<(), Box<dyn Error>>
+{
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Unsealable", Some(household)).await?;
+    set_content(
+        &pool,
+        recipe_id,
+        safety_content(
+            &serde_json::json!([{"name": "arroz", "confidence_bp": 10000}]),
+            &serde_json::json!([]),
+        ),
+    )
+    .await?;
+    set_checksum(&pool, recipe_id, &"ab".repeat(32)).await?;
+    let failing = Arc::new(ReceiptFake::failing());
+    let state = app_state_with_sealer(&pool, &owner, failing)?;
+
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response_json(response).await?;
+    assert_eq!(
+        body.pointer("/code").and_then(serde_json::Value::as_str),
+        Some("RECEIPT_NOT_SEALED")
+    );
+    // No half-written row: the stored evaluation and snapshot are unchanged.
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.evaluation, None);
+    assert_eq!(stored.snapshot_at, None);
+    assert_eq!(stored.receipt_id, None);
+    assert_eq!(stored.rev, 1);
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn safety_evaluate_refuses_recipes_outside_the_callers_household(
+) -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let outsider = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Private", Some(household)).await?;
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Outsider')")
+        .bind(&outsider)
+        .execute(&pool)
+        .await?;
+    let state = app_state(&pool, &outsider)?;
+
+    let response = post_evaluate(&state, recipe_id).await?;
+    // Same answer as a missing recipe: never a hint that it exists.
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.evaluation, None);
+    assert_eq!(stored.snapshot_at, None);
+
+    // Membership, not ownership, is the access check: another member of the
+    // household may evaluate it.
+    let member = format!("test-{}", Uuid::new_v4());
+    add_household_member(&pool, household, &member).await?;
+    let response = post_evaluate(&app_state(&pool, &member)?, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &member).await?;
+    cleanup_account(&pool, &outsider).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn safety_evaluate_refuses_unreadable_stored_input() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    // A constraint whose allergen is outside the closed KKG set (a direct
+    // writer can store it: the schema does not repeat the KKG).
+    let recipe_id = seed_recipe(&pool, &owner, "Unreadable members", Some(household)).await?;
+    insert_constraint(
+        &pool,
+        household,
+        &owner,
+        "allergy",
+        4,
+        Some("kryptonite"),
+        Utc::now(),
+    )
+    .await?;
+    let state = app_state(&pool, &owner)?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = response_json(response).await?;
+    assert_eq!(
+        body.pointer("/code").and_then(serde_json::Value::as_str),
+        Some(EVALUATION_INPUT_UNREADABLE)
+    );
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.evaluation, None);
+    assert_eq!(stored.snapshot_at, None);
+
+    // Same for a stored recipe document that is not safety input.
+    let second = seed_recipe(&pool, &owner, "Unreadable content", Some(household)).await?;
+    set_content(&pool, second, serde_json::json!({"ingredients": 42})).await?;
+    let response = post_evaluate(&state, second).await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let stored = stored_safety(&pool, second).await?;
+    assert_eq!(stored.evaluation, None);
+
     cleanup_account(&pool, &owner).await?;
     Ok(())
 }

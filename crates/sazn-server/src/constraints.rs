@@ -222,25 +222,32 @@ pub async fn constraints_snapshot_at(
 ///
 /// Call it in the same transaction that stores `recipes.safety_evaluation`,
 /// with the value [`constraints_snapshot_at`] returned from the snapshot that
-/// loaded the constraints. Returns whether the recipe existed.
+/// loaded the constraints (or the maximum `modified_at` of exactly the rows
+/// loaded). `executor` accepts both a pool and a transaction's connection.
+/// Returns whether the recipe existed.
 ///
-/// The safety engine is not wired to the evaluate endpoint yet
-/// (`handlers::safety_evaluate` is provisional), so nothing calls this in
-/// production today; the Verified Cook gate already reads the column, and a
-/// stored evaluation without it is stale as soon as a constraint exists.
+/// The caller is
+/// [`crate::safety_evaluation::evaluate_and_store`]: the evaluate endpoint
+/// writes the verdict, its versions and this snapshot in one transaction, so a
+/// stored evaluation always carries the constraints it actually read. The
+/// Verified Cook gate reads the column and refuses an evaluation older than
+/// the current maximum.
 ///
 /// # Errors
 ///
 /// Returns [`sqlx::Error`] when Postgres fails.
-pub async fn record_evaluation_snapshot(
-    pool: &PgPool,
+pub async fn record_evaluation_snapshot<'e, E>(
+    executor: E,
     recipe_id: Uuid,
     snapshot_at: Option<DateTime<Utc>>,
-) -> Result<bool, sqlx::Error> {
+) -> Result<bool, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let done = sqlx::query("UPDATE recipes SET constraints_snapshot_at = $2 WHERE id = $1")
         .bind(recipe_id)
         .bind(snapshot_at)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(done.rows_affected() == 1)
 }

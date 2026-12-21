@@ -40,11 +40,11 @@
 //! What it still cannot check, and why (documented, never silently trusted):
 //!
 //! - that the stored evaluation itself was computed with the constraints now
-//!   on record: the snapshot proves *when* it read them, and the engine that
-//!   would consume them is not wired to the evaluate endpoint yet. Until it
-//!   is, a re-evaluation after a constraint change is required but its
-//!   verdict still ignores the stored constraints - the gap is the engine
-//!   wiring, not this gate.
+//!   on record: the snapshot proves *when* it read them. Since
+//!   [`crate::safety_evaluation`] wires the engine to the evaluate endpoint,
+//!   the verdict does consume the stored constraints; a constraint changed
+//!   after the evaluation still requires a re-evaluation, which this gate
+//!   enforces.
 //!
 //! The account link is what the server does own: a cook always belongs to the
 //! authenticated caller, and the review gate only trusts rows of the caller.
