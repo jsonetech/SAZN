@@ -33,18 +33,25 @@ pub enum ReceiptKind {
 
 impl ReceiptKind {
     /// Stable wire code. Never reuse a retired code.
+    ///
+    /// Codes `1`, `2`, `3` and `6` belong to the upstream `nexus-acp`
+    /// registry (`Decision`, `Observation`, `AuditGap`, `VerifiedCook`):
+    /// a kind that crosses the `NexusZT` gateway must carry the upstream code
+    /// or the gateway decodes it as a different kind. SAZN-only kinds live in
+    /// the private range from `100` so a future upstream kind cannot collide
+    /// with them.
     #[must_use]
     pub const fn code(self) -> u32 {
         match self {
             Self::SafetyEvaluation => 1,
-            Self::VerifiedCook => 2,
-            Self::CookAlongParticipant => 3,
-            Self::ChallengeWinner => 4,
-            Self::SubstitutionVerified => 5,
-            Self::AnswerVerified => 6,
-            Self::HeritageRegistration => 7,
-            Self::AccountDeletion => 8,
-            Self::CollectiveCertificate => 9,
+            Self::VerifiedCook => 6,
+            Self::CookAlongParticipant => 100,
+            Self::ChallengeWinner => 101,
+            Self::SubstitutionVerified => 102,
+            Self::AnswerVerified => 103,
+            Self::HeritageRegistration => 104,
+            Self::AccountDeletion => 105,
+            Self::CollectiveCertificate => 106,
         }
     }
 
@@ -73,14 +80,14 @@ impl ReceiptKind {
     pub const fn from_code(code: u32) -> Result<Self, UnknownKind> {
         match code {
             1 => Ok(Self::SafetyEvaluation),
-            2 => Ok(Self::VerifiedCook),
-            3 => Ok(Self::CookAlongParticipant),
-            4 => Ok(Self::ChallengeWinner),
-            5 => Ok(Self::SubstitutionVerified),
-            6 => Ok(Self::AnswerVerified),
-            7 => Ok(Self::HeritageRegistration),
-            8 => Ok(Self::AccountDeletion),
-            9 => Ok(Self::CollectiveCertificate),
+            6 => Ok(Self::VerifiedCook),
+            100 => Ok(Self::CookAlongParticipant),
+            101 => Ok(Self::ChallengeWinner),
+            102 => Ok(Self::SubstitutionVerified),
+            103 => Ok(Self::AnswerVerified),
+            104 => Ok(Self::HeritageRegistration),
+            105 => Ok(Self::AccountDeletion),
+            106 => Ok(Self::CollectiveCertificate),
             _ => Err(UnknownKind),
         }
     }
@@ -132,14 +139,29 @@ mod tests {
 
     #[test]
     fn unknown_codes_stay_rejected_by_default() {
-        for code in 10..256 {
+        for code in 0..256 {
+            if ALL.iter().any(|kind| kind.code() == code) {
+                continue;
+            }
             assert_eq!(
                 ReceiptKind::from_code(code),
                 Err(UnknownKind),
                 "code {code}"
             );
         }
-        assert_eq!(ReceiptKind::from_code(0), Err(UnknownKind));
+    }
+
+    #[test]
+    fn verified_cook_matches_the_upstream_registry_code() {
+        // nexus-acp registers VerifiedCook as code 6; the gateway decodes by
+        // that registry, so a different code here would be refused (or worse,
+        // decoded as another kind).
+        assert_eq!(ReceiptKind::VerifiedCook.code(), 6);
+        assert_eq!(ReceiptKind::from_code(6), Ok(ReceiptKind::VerifiedCook));
+        // Upstream-owned codes that SAZN does not register stay foreign.
+        for upstream in [2, 3] {
+            assert_eq!(ReceiptKind::from_code(upstream), Err(UnknownKind));
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: spec SAZN×NexusZT slice 5 (caller de producción de `issue()` + pin `nexus-acp` 7997a4d) en `feat/issue-production-caller` | Última verificación: 2026-12-21
+- Fase actual: alineación de kind codes con el registro de NexusZT (`VerifiedCook` = 6) y pin `nexus-acp` `7ecc7b4` | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -32,15 +32,16 @@
   - Spec SAZN×NexusZT slice 4 (2026-12-21): `sazn-nexus::post_receipt` (POST `/v1/acp/receipt` con `kind_code` + payload, `SealedReceipt` validado) y `sazn-server::verified_cook_receipt::issue()` que deriva el `VerifiedCookAttestation` solo de hechos de la base (sesión completada, evaluación all-SAFE, membresía, restricciones frescas, rating) y sella vía `ReceiptSealer`; migración `0008_safety_receipt_id.sql`; 672 tests del workspace (ADR-0025)
   - Spec SAZN×NexusZT slice 5 (2026-12-21): pin `nexus-acp` a `7997a4d` (NexusZT main con el endpoint de recibo), sealer config-gated en `AppState` (`SAZN_NEXUS_TOKEN` redactado), `POST /api/verified-cooks` ejecuta `issue()` cuando hay sealer (respuesta con `receipt_id_hex`/`leaf_index`/`tree_size`) y conserva `record()` sin configurar (degradación documentada), `AppError::Nexus` 504/502/503; `ci: OK` (ADR-0026)
   - Probe móvil (2026-12-21): `cargo check -p sazn-client` compila para `aarch64-linux-android` y `aarch64-apple-ios` (check only; sin linkeo, FFI ni UI nativa)
+  - Alineación de kinds (2026-12-21): `ReceiptKind::VerifiedCook` = 6 (el código del registro upstream de `nexus-acp`, admitido en NexusZT PR #59), kinds propios de SAZN movidos al rango privado 100-106 para no colisionar con el registro upstream (2 = Observation, 3 = AuditGap), pin `nexus-acp` a `7ecc7b4`; `ci: OK` (ADR-0027)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de `feat/issue-production-caller`; pendientes: admisión de `VerifiedCook` en el registro de kinds de NexusZT (hoy el endpoint acepta solo Decision/AuditGap y rechaza el código 2 como no atestable), rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de la alineación de kinds en main; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0026
+  - ADR-0001 … ADR-0027
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
@@ -56,4 +57,4 @@
   - R17: socket Live API del proveedor no implementado (protocolo no documentado en el repo; solo máquina de estados y cliente de token tras traits); ruta `/login` OIDC y siembra de sesión son configuración de deploy
   - R18: E2E de navegador del fetch real y del formulario de review sin JS no ejecutables acá; rexie/IndexedDB sigue bloqueado por falta del crate
   - Verified Cook: `completed`/`feedback_present` derivan de la sesión persistida (ADR-0018), pero el mirror web no envía nada hasta que converjan los ids de receta (referencia = UUID de receta); hogar y membresía modelados en servidor (ADR-0019) e identidad miembro↔veredicto por `member_ref` (ADR-0020), pero las restricciones del miembro se persisten con su instante de modificación (ADR-0021), y la evaluación del motor aún no está cableada (`/api/safety/evaluate` sin caller de `record_evaluation_snapshot`); el chequeo no está serializado contra mutaciones concurrentes de membresía; E2E de navegador del mirror pendiente
-  - Verified cook receipt: `issue()` ya tiene caller de producción (`POST /api/verified-cooks` con sealer configurado, ADR-0026), pero el sellado real espera la admisión del kind `VerifiedCook` (código 2) en el registro de NexusZT; persistencia de la evaluación con `safety_receipt_id`/`constraints_snapshot_at` sigue sin caller (`/api/safety/evaluate` es stub)
+  - Verified cook receipt: `issue()` ya tiene caller de producción (`POST /api/verified-cooks` con sealer configurado, ADR-0026) y el kind `VerifiedCook` quedó admitido upstream como código 6 (ADR-0027); persistencia de la evaluación con `safety_receipt_id`/`constraints_snapshot_at` sigue sin caller (`/api/safety/evaluate` es stub)

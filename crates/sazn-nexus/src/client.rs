@@ -620,7 +620,7 @@ mod tests {
         let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
             unreachable!("body is JSON");
         };
-        assert_eq!(body.get("kind_code"), Some(&json!(2)));
+        assert_eq!(body.get("kind_code"), Some(&json!(6)));
         assert_eq!(body.get("payload"), Some(&payload));
     }
 
