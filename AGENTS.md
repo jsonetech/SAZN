@@ -3,8 +3,8 @@
 SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Leptos SSR/hydrate client, Axum + Postgres server. Food-safety verdicts are computed server-side and cryptographically attested through NexusZT.
 
 ## Current repo state
-- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/`. Phases R0-R20 are implemented, verified and merged to `main` (PR #1, merge commit `5496d98`).
-- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0015), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
+- Full workspace at the repo root: 11 crates under `crates/` plus `xtask/`. The R0-R13 plan plus later slices (R14-R32: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes) are implemented, verified and merged to `main` through PRs #1-#13.
+- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0028), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
 - Do not invent code that contradicts the docs; when code and docs disagree, code wins and the doc gets a `docs/DECISIONS.md` entry.
 
 ## Read the contract before changing anything
@@ -26,7 +26,7 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 
 ## Commands
 - Full gate: `powershell -File scripts/ci.ps1` - the six DoD commands, exits on first failure, prints `ci: OK`.
-- Format gate is SCOPED: `cargo fmt --all` also walks the external `nexus-acp` checkout (`C:/Users/sonet/Documents/GitHub/NexusZT`, CRLF) and fails (ADR-0015). Use the `cargo fmt -p <packages> -- --check` list from `scripts/ci.ps1`; add new packages to it.
+- Format gate is SCOPED: `cargo fmt --all` can walk external sources (the NexusZT checkout, CRLF) and fail (ADR-0015). Use the `cargo fmt -p <packages> -- --check` list from `scripts/ci.ps1`; add new packages to it.
 - Single package: `cargo test -p sazn-core`, `cargo clippy -p sazn-safety --all-targets --locked -- -D warnings`.
 - DB integration tests: `crates/sazn-server/tests/postgres.rs` skip without `DATABASE_URL`; with a Postgres 16 instance they apply the sqlx migrations and run. `cargo test -p sazn-server --test postgres`.
 - WASM audit (RS-12): `bash scripts/audit-wasm.sh` rebuilds the hydrate wasm-release artifact and asserts no KKG/safety markers leak.
@@ -36,7 +36,11 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 ## Architecture essentials
 - Dep graph: `sazn-core` (public, no_std) -> {`sazn-kkg`, `sazn-safety` (server-only secrets), `sazn-proto` (public DTOs)}; `sazn-server` also depends on kkg + safety; `sazn-proto` -> `sazn-client` (wasm) -> `sazn-web` (Leptos); `sazn-server` -> `sazn-nexus` -> `nexus-acp` types (compile time) -> HTTP sidecar to NexusZT (separate repo/process).
 - `cargo run -p xtask -- arch` enforces 7 rules: acyclic graph, no secret in client, no gateway linkage, core is `no_std`, client has no server deps, receipt is minimal, `no_std` crates declare deps directly.
-- `nexus-acp` comes from a local path checkout (`C:/Users/sonet/Documents/GitHub/NexusZT/crates/nexus-acp`, ADR-0006) declared in the root `Cargo.toml`; it is not published - other machines need their own path.
+- `nexus-acp` comes from a git pin in the root `Cargo.toml` (`git = "https://github.com/jsonetech/NexusZT", rev = "7ecc7b4"`, ADR-0006); it is not published on crates.io.
+- Receipt kind codes must match the upstream `nexus-acp` registry: `VerifiedCook` is 6, `SafetyEvaluation` is 1; SAZN-only kinds live in the private range 100-106 because 2 and 3 are upstream `Observation`/`AuditGap` (ADR-0027). Never renumber a shipped code.
+- `sazn-mcp` is a stdio MCP server exposing only public-crate tools. A tool that would need KKG/safety knowledge must call the `sazn-server` HTTP API - never link the secret crates. It is covered by both client gate rules in `xtask/src/arch.rs` (ADR-0028).
+- `sazn-client` also compiles for mobile targets (`cargo check -p sazn-client --target aarch64-linux-android` / `aarch64-apple-ios`); the FFI adapter and native UI are not in this repo.
+- `/api/safety/evaluate` is still a stub that computes and stores nothing; `record_evaluation_snapshot` has no caller. Do not assume evaluations are persisted.
 
 ## Working conventions
 - Phases build in strict order, one milestone per iteration. Record assumptions/conflicts in `docs/DECISIONS.md` and live state in `docs/STATE.md`.
