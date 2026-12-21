@@ -67,7 +67,7 @@ cargo_metadata   = { version = "0.23" }
 # (v0.1.0, Apache-2.0). El path es específico de esta máquina; cualquier otro
 # entorno debe fijar su propia copia. `version` es obligatoria: deny.toml
 # prohíbe requisitos wildcard.
-nexus-acp = { git = "https://github.com/jsonetech/NexusZT", rev = "bb21068", version = "0.1" }
+nexus-acp = { git = "https://github.com/jsonetech/NexusZT", rev = "9708373", version = "0.1" }
 
 # --- Servidor (solo sazn-server) ---
 tokio            = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
