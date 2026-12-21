@@ -51,6 +51,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -84,6 +85,29 @@ pub const MAX_HOUSEHOLD_MEMBERS: i64 = 6;
 
 /// Longest accepted account identifier, matching practical OIDC subjects.
 pub const MAX_UID_LEN: usize = 255;
+
+/// Domain separator of the member reference hash.
+const MEMBER_REF_DOMAIN: &[u8] = b"sazn.member_ref.v1";
+
+/// Stable pseudonymous reference of one member within one household.
+///
+/// SHA-256 of a domain tag, the household UUID bytes and the account id. A
+/// stored safety evaluation carries it per verdict, so the server can
+/// attribute each verdict to the member it was computed for and recompute the
+/// set for the current household without storing the account id in clear
+/// (SAFETY.md section 8: `member_ref` is a hash, not the alias).
+///
+/// The household id binds the reference to one household (the same account
+/// hashes differently in another one), and the alias never enters the hash:
+/// renaming a member is display data, not an identity change.
+#[must_use]
+pub fn member_ref(household_id: Uuid, uid: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(MEMBER_REF_DOMAIN);
+    hasher.update(household_id.as_bytes());
+    hasher.update(uid.as_bytes());
+    hasher.finalize().into()
+}
 
 /// One member of the caller's household.
 #[derive(Debug, Clone, Serialize)]
@@ -383,7 +407,24 @@ async fn owned_household(tx: &mut Transaction<'_, Postgres>, uid: &str) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_uid, MAX_UID_LEN};
+    use uuid::Uuid;
+
+    use super::{member_ref, normalize_uid, MAX_UID_LEN};
+
+    #[test]
+    fn member_ref_is_deterministic_per_household_and_member() {
+        let household = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+        let reference = member_ref(household, "user-1");
+        // Same input, same hash: the gate can recompute it from the tables.
+        assert_eq!(reference, member_ref(household, "user-1"));
+        // Distinct members and distinct households never collide in the gate.
+        assert_ne!(reference, member_ref(household, "user-2"));
+        assert_ne!(reference, member_ref(Uuid::from_u128(0), "user-1"));
+        // The account id stays out of the stored reference.
+        assert!(!reference
+            .windows(b"user-1".len())
+            .any(|window| window == b"user-1"));
+    }
 
     #[test]
     fn uid_is_trimmed_and_bounded() {

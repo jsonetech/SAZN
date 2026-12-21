@@ -19,17 +19,26 @@
 //!   as per-user salt - never the id in clear;
 //! - the stored safety evaluation exists and every member is `SAFE`
 //!   ([`sazn_proto::SafetyEvaluation::all_members_safe`]), which excludes both
-//!   `WARNING` and `UNKNOWN`, and it carries one verdict per current
-//!   household member.
+//!   `WARNING` and `UNKNOWN`;
+//! - the evaluation is attributed to exactly the current household members:
+//!   each verdict carries a pseudonymous member reference
+//!   ([`crate::households::member_ref`], a hash of household id and account
+//!   id, never the account id in clear), and the multiset of references must
+//!   equal the current `household_members` set. A member added, removed or
+//!   swapped after the evaluation refuses the cook (`409 COOK_NOT_VERIFIED`);
+//! - the evaluation does not predate the household data it claims to describe:
+//!   its `evaluated_at_epoch_s` must not be older than the newest
+//!   `household_members` row. The exact set comparison already catches every
+//!   add/remove/swap; the timestamp also catches a member who left and
+//!   rejoined (same set, new row).
 //!
-//! What it cannot check yet, and why (documented, never silently trusted):
+//! What it still cannot check, and why (documented, never silently trusted):
 //!
-//! - that the stored evaluation really describes this household's members at
-//!   cook time: a verdict carries a member alias, not the account id, so only
-//!   the member count is comparable. A member added or removed after the
-//!   evaluation refuses the cook (count mismatch), but a same-size swap of
-//!   members is undetectable, and the evaluation may predate other changes.
-//!   Per-member identity needs the engine to store a member reference.
+//! - that a member's *constraints* (allergies, diets) did not change after the
+//!   evaluation: no constraint data is persisted anywhere yet, so there is
+//!   nothing to compare against. When member constraints get storage, their
+//!   modification instant must join the same staleness comparison (or a
+//!   household revision stored with the evaluation).
 //!
 //! The account link is what the server does own: a cook always belongs to the
 //! authenticated caller, and the review gate only trusts rows of the caller.
@@ -52,6 +61,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppError;
+use crate::households::member_ref;
 use crate::state::AppState;
 
 /// Machine-readable code of the review gate refusal.
@@ -154,9 +164,10 @@ pub async fn review_eligibility(
 /// Returns `400` for a malformed body or a rating out of range; `401` without
 /// a valid token; `403` when the recipe has no household or its evaluation is
 /// not all-`SAFE`; `404` when the account, the caller's recipe or the
-/// caller's cook session does not exist; `409` when the session is not
-/// completed with feedback or was already attested; and `503` when Postgres
-/// is unreachable.
+/// caller's cook session does not exist; `409 COOK_NOT_VERIFIED` when the
+/// session is not completed with feedback or the evaluation does not describe
+/// the current household; `409 COOK_ALREADY_ATTESTED` when the session was
+/// already attested; and `503` when Postgres is unreachable.
 pub async fn create_verified_cook(
     State(state): State<Arc<AppState>>,
     AuthUser { subject }: AuthUser,
@@ -180,9 +191,11 @@ pub async fn create_verified_cook(
 ///
 /// Returns [`AppError::BadRequest`] for a rating out of range,
 /// [`AppError::Conflict`] when the named cook session is not completed with
-/// feedback or was already attested, [`AppError::Forbidden`] when the recipe
-/// has no household or the stored evaluation is not all-`SAFE` for every
-/// member, [`AppError::NotFound`] when the account, the recipe (or the
+/// feedback, when the stored evaluation does not describe the current
+/// household members or predates a household change (`COOK_NOT_VERIFIED`), or
+/// when the session was already attested, [`AppError::Forbidden`] when the
+/// recipe has no household or the stored evaluation is not all-`SAFE` for
+/// every member, [`AppError::NotFound`] when the account, the recipe (or the
 /// caller's membership in its household) or the caller's session does not
 /// exist, and [`AppError::Database`] when Postgres fails.
 pub async fn record(
@@ -216,46 +229,7 @@ pub async fn record(
                 .to_owned(),
         });
     }
-    // The recipe is addressable by any member of its household; membership
-    // below is the access check, so a non-member gets the same 404 as a
-    // missing recipe.
-    let row = sqlx::query(
-        "SELECT r.household_id, r.safety_evaluation, \
-           (SELECT COUNT(*) FROM household_members m WHERE m.household_id = r.household_id) \
-             AS household_members \
-         FROM recipes r WHERE r.id = $1 AND r.deleted_at IS NULL",
-    )
-    .bind(request.recipe_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    let household_id: Option<Uuid> = row.try_get("household_id")?;
-    let Some(household_id) = household_id else {
-        return Err(AppError::Forbidden {
-            code: HOUSEHOLD_REQUIRED,
-            detail: "the recipe has no household and a Verified Cook needs one".to_owned(),
-        });
-    };
-    let is_member: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM household_members WHERE household_id = $1 AND uid = $2)",
-    )
-    .bind(household_id)
-    .bind(uid)
-    .fetch_one(pool)
-    .await?;
-    if !is_member {
-        return Err(AppError::NotFound);
-    }
-    let household_members: i64 = row.try_get("household_members")?;
-    let evaluation: Option<serde_json::Value> = row.try_get("safety_evaluation")?;
-    if !evaluation_covers_household(evaluation.as_ref(), household_members) {
-        return Err(AppError::Forbidden {
-            code: SAFETY_NOT_VERIFIED,
-            detail: "the stored evaluation is missing, not every member is SAFE, or it \
-                     does not cover every household member"
-                .to_owned(),
-        });
-    }
+    let household_id = verified_household(pool, uid, request.recipe_id).await?;
     let id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO verified_cooks \
@@ -287,6 +261,68 @@ pub async fn record(
         recipe_id: request.recipe_id,
         can_review: true,
     })
+}
+
+/// Checks that `uid` belongs to the recipe's household and that the stored
+/// evaluation verifies exactly that household; returns the household id.
+///
+/// The recipe is addressable by any member of its household; membership here
+/// is the access check, so a non-member gets the same `404` as a missing
+/// recipe. One statement reads the recipe, its household members and the
+/// newest membership instant from a single snapshot, so the evaluation is
+/// compared against one consistent household state.
+///
+/// # Errors
+///
+/// [`AppError::NotFound`] when the recipe is missing or the caller is not a
+/// member, [`AppError::Forbidden`] for a missing household or a stored
+/// evaluation that is absent or not all-`SAFE`, and [`AppError::Conflict`]
+/// when the evaluation does not describe the current household or predates it.
+async fn verified_household(pool: &PgPool, uid: &str, recipe_id: Uuid) -> Result<Uuid, AppError> {
+    let row = sqlx::query(
+        "SELECT r.household_id, r.safety_evaluation, \
+           ARRAY(SELECT m.uid FROM household_members m \
+                  WHERE m.household_id = r.household_id ORDER BY m.uid) AS member_uids, \
+           COALESCE((SELECT MAX(EXTRACT(EPOCH FROM m.created_at)::bigint) \
+                       FROM household_members m \
+                      WHERE m.household_id = r.household_id), 0) AS latest_join_epoch_s \
+         FROM recipes r WHERE r.id = $1 AND r.deleted_at IS NULL",
+    )
+    .bind(recipe_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let household_id: Option<Uuid> = row.try_get("household_id")?;
+    let Some(household_id) = household_id else {
+        return Err(AppError::Forbidden {
+            code: HOUSEHOLD_REQUIRED,
+            detail: "the recipe has no household and a Verified Cook needs one".to_owned(),
+        });
+    };
+    let member_uids: Vec<String> = row.try_get("member_uids")?;
+    if !member_uids.iter().any(|member| member == uid) {
+        return Err(AppError::NotFound);
+    }
+    let member_refs: Vec<[u8; 32]> = member_uids
+        .iter()
+        .map(|member| member_ref(household_id, member))
+        .collect();
+    let latest_join_epoch_s: i64 = row.try_get("latest_join_epoch_s")?;
+    let evaluation: Option<serde_json::Value> = row.try_get("safety_evaluation")?;
+    match evaluation_gate(evaluation.as_ref(), &member_refs, latest_join_epoch_s) {
+        EvaluationGate::Verified => Ok(household_id),
+        EvaluationGate::NotSafe => Err(AppError::Forbidden {
+            code: SAFETY_NOT_VERIFIED,
+            detail: "the stored evaluation is missing or not every member is SAFE".to_owned(),
+        }),
+        EvaluationGate::NeedsReevaluation => Err(AppError::Conflict {
+            code: COOK_NOT_VERIFIED,
+            detail: "the stored evaluation does not describe the current household \
+                     members or predates a household change: re-evaluate before \
+                     attesting the cook"
+                .to_owned(),
+        }),
+    }
 }
 
 /// The facts a Verified Cook reads from the caller's persisted session.
@@ -331,30 +367,68 @@ fn already_attested() -> AppError {
     }
 }
 
-/// Whether a stored evaluation is all-`SAFE` and covers every current
-/// household member.
+/// Outcome of comparing a stored evaluation with the current household.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EvaluationGate {
+    /// All members `SAFE`, attributed to exactly the current members, and not
+    /// older than the household data it was computed from.
+    Verified,
+    /// Absent, unreadable, empty household, or some member is not `SAFE`
+    /// (`WARNING`/`UNKNOWN` never verify a cook).
+    NotSafe,
+    /// All `SAFE`, but computed for another member set or before a household
+    /// change: only a new evaluation can verify a cook.
+    NeedsReevaluation,
+}
+
+/// Whether a stored evaluation is all-`SAFE` for exactly the current members
+/// and newer than their newest membership row.
 ///
-/// Anything else (absent, unreadable, `WARNING`, `UNKNOWN`, empty household,
-/// a member count mismatch) is not verified: the golden rule never turns
-/// missing proof into `SAFE`.
-///
-/// The member *identity* is not checkable here: a verdict carries an alias,
-/// not the account id, so the count is the only comparable fact. A member
-/// added or removed after the evaluation refuses the cook; a same-size swap
-/// stays undetectable, as documented in the module header.
-fn evaluation_covers_household(
+/// The identity comparison is exact, not cardinality: every verdict must
+/// carry a member reference and the multiset of references must equal
+/// `member_refs`, so a same-size swap, an addition, a removal or a duplicated
+/// verdict all refuse. `latest_join_epoch_s` is the newest
+/// `household_members.created_at`: an evaluation produced before it may
+/// describe an older membership even when the set matches again (a member who
+/// left and rejoined). Timestamps have second granularity, so an evaluation and
+/// a membership row in the same second are treated as ordered (the evaluation
+/// is accepted); a same-second remove-and-rejoin keeps the same member set and
+/// the same (unstored) constraints, so it changes nothing the evaluation saw.
+fn evaluation_gate(
     evaluation: Option<&serde_json::Value>,
-    household_members: i64,
-) -> bool {
+    member_refs: &[[u8; 32]],
+    latest_join_epoch_s: i64,
+) -> EvaluationGate {
+    if member_refs.is_empty() {
+        return EvaluationGate::NotSafe;
+    }
     let Some(evaluation) = evaluation
         .cloned()
         .and_then(|value| serde_json::from_value::<sazn_proto::SafetyEvaluation>(value).ok())
     else {
-        return false;
+        return EvaluationGate::NotSafe;
     };
-    usize::try_from(household_members).is_ok_and(|members| {
-        members > 0 && members == evaluation.by_member.len() && evaluation.all_members_safe()
-    })
+    if !evaluation.all_members_safe() {
+        return EvaluationGate::NotSafe;
+    }
+    if evaluation.evaluated_at_epoch_s < latest_join_epoch_s {
+        return EvaluationGate::NeedsReevaluation;
+    }
+    let mut evaluated: Vec<[u8; 32]> = Vec::with_capacity(evaluation.by_member.len());
+    for member in &evaluation.by_member {
+        let Some(reference) = member.member_ref else {
+            return EvaluationGate::NeedsReevaluation;
+        };
+        evaluated.push(reference);
+    }
+    let mut expected = member_refs.to_vec();
+    expected.sort_unstable();
+    evaluated.sort_unstable();
+    if evaluated == expected {
+        EvaluationGate::Verified
+    } else {
+        EvaluationGate::NeedsReevaluation
+    }
 }
 
 /// Pseudonymous household reference: SHA-256 of a domain tag, the household
@@ -374,61 +448,141 @@ mod tests {
     use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
     use uuid::Uuid;
 
-    use super::{evaluation_covers_household, household_ref};
+    use super::{evaluation_gate, household_ref, EvaluationGate};
 
-    fn evaluation(statuses: &[SafetyStatus]) -> SafetyEvaluation {
+    const ANA: [u8; 32] = [1; 32];
+    const LUIS: [u8; 32] = [2; 32];
+    const MARTA: [u8; 32] = [3; 32];
+    const AT: i64 = 1_700_000_000;
+
+    fn member(member_ref: Option<[u8; 32]>, status: SafetyStatus) -> MemberVerdict {
+        MemberVerdict {
+            member_alias: "Ana".to_owned(),
+            member_ref,
+            status,
+            confidence_bp: ConfidenceBp::CERTAIN,
+            reasons: Vec::new(),
+        }
+    }
+
+    fn evaluation(
+        members: &[(Option<[u8; 32]>, SafetyStatus)],
+        evaluated_at_epoch_s: i64,
+    ) -> SafetyEvaluation {
         SafetyEvaluation {
-            by_member: statuses
+            by_member: members
                 .iter()
-                .map(|status| MemberVerdict {
-                    member_alias: "Ana".to_owned(),
-                    status: *status,
-                    confidence_bp: ConfidenceBp::CERTAIN,
-                    reasons: Vec::new(),
-                })
+                .map(|(reference, status)| member(*reference, *status))
                 .collect(),
             rts: RtsLabel::Verified,
             freshness: VerdictFreshness::Fresh,
-            evaluated_at_epoch_s: 1_700_000_000,
+            evaluated_at_epoch_s,
             engine_version: "1.0.0".to_owned(),
         }
+    }
+
+    /// An all-`SAFE` evaluation attributed to exactly `refs`, produced at `AT`.
+    fn all_safe(refs: &[[u8; 32]]) -> SafetyEvaluation {
+        let members: Vec<(Option<[u8; 32]>, SafetyStatus)> = refs
+            .iter()
+            .map(|reference| (Some(*reference), SafetyStatus::Safe))
+            .collect();
+        evaluation(&members, AT)
     }
 
     fn stored(evaluation: &SafetyEvaluation) -> Option<serde_json::Value> {
         serde_json::to_value(evaluation).ok()
     }
 
-    #[test]
-    fn only_an_all_safe_evaluation_covering_every_member_verifies_a_cook() {
-        let safe = evaluation(&[SafetyStatus::Safe, SafetyStatus::Safe]);
-        assert!(evaluation_covers_household(stored(&safe).as_ref(), 2));
+    /// The gate of `evaluation` against `refs` whose newest row is `AT`.
+    fn gate(evaluation: &SafetyEvaluation, refs: &[[u8; 32]]) -> EvaluationGate {
+        evaluation_gate(stored(evaluation).as_ref(), refs, AT)
+    }
 
+    #[test]
+    fn an_evaluation_verifies_only_exactly_the_evaluated_member_set() {
+        let current = [ANA, LUIS];
+        // Identical set: accepted.
+        assert_eq!(
+            gate(&all_safe(&current), &current),
+            EvaluationGate::Verified
+        );
+        // Same size, one member swapped (Luis out, Marta in): refused.
+        assert_eq!(
+            gate(&all_safe(&[ANA, MARTA]), &current),
+            EvaluationGate::NeedsReevaluation
+        );
+        // A member removed, or one added: refused.
+        assert_eq!(
+            gate(&all_safe(&[ANA]), &current),
+            EvaluationGate::NeedsReevaluation
+        );
+        assert_eq!(
+            gate(&all_safe(&[ANA, LUIS, MARTA]), &current),
+            EvaluationGate::NeedsReevaluation
+        );
+        // A duplicated verdict cannot stand in for the member it displaced.
+        let duplicated = evaluation(
+            &[
+                (Some(ANA), SafetyStatus::Safe),
+                (Some(ANA), SafetyStatus::Safe),
+            ],
+            AT,
+        );
+        assert_eq!(
+            gate(&duplicated, &current),
+            EvaluationGate::NeedsReevaluation
+        );
+        // A verdict without identity refuses: the alias is display data.
+        let legacy = evaluation(
+            &[(None, SafetyStatus::Safe), (Some(LUIS), SafetyStatus::Safe)],
+            AT,
+        );
+        assert_eq!(gate(&legacy, &current), EvaluationGate::NeedsReevaluation);
+    }
+
+    #[test]
+    fn warning_unknown_or_missing_evaluations_are_never_safe() {
+        let current = [ANA, LUIS];
         for status in [SafetyStatus::Warning, SafetyStatus::Unknown] {
-            let mixed = evaluation(&[SafetyStatus::Safe, status]);
-            assert!(
-                !evaluation_covers_household(stored(&mixed).as_ref(), 2),
+            let mixed = evaluation(&[(Some(ANA), SafetyStatus::Safe), (Some(LUIS), status)], AT);
+            assert_eq!(
+                gate(&mixed, &current),
+                EvaluationGate::NotSafe,
                 "{status:?}"
             );
         }
-        // A member the evaluation does not cover refuses the cook, whichever
-        // side is larger: the count is the only comparable fact.
-        assert!(!evaluation_covers_household(stored(&safe).as_ref(), 3));
-        assert!(!evaluation_covers_household(stored(&safe).as_ref(), 1));
         // An empty household is not safe, and absent or unreadable data fails
         // closed too.
-        assert!(!evaluation_covers_household(
-            stored(&evaluation(&[])).as_ref(),
-            0
-        ));
-        assert!(!evaluation_covers_household(None, 2));
-        assert!(!evaluation_covers_household(
-            Some(&serde_json::json!({"members": []})),
-            2
-        ));
-        assert!(!evaluation_covers_household(
-            Some(&serde_json::json!("safe")),
-            2
-        ));
+        assert_eq!(
+            evaluation_gate(stored(&evaluation(&[], AT)).as_ref(), &[], AT),
+            EvaluationGate::NotSafe
+        );
+        assert_eq!(evaluation_gate(None, &current, AT), EvaluationGate::NotSafe);
+        assert_eq!(
+            evaluation_gate(Some(&serde_json::json!({"members": []})), &current, AT),
+            EvaluationGate::NotSafe
+        );
+        assert_eq!(
+            evaluation_gate(Some(&serde_json::json!("safe")), &current, AT),
+            EvaluationGate::NotSafe
+        );
+    }
+
+    #[test]
+    fn an_evaluation_older_than_the_household_refuses() {
+        let current = [ANA];
+        // The member row is one second newer than the evaluation: the stored
+        // verdict may describe an older membership, so re-evaluate.
+        assert_eq!(
+            evaluation_gate(stored(&all_safe(&current)).as_ref(), &current, AT + 1),
+            EvaluationGate::NeedsReevaluation
+        );
+        // Same second: treated as ordered (second granularity).
+        assert_eq!(
+            gate(&all_safe(&current), &current),
+            EvaluationGate::Verified
+        );
     }
 
     #[test]

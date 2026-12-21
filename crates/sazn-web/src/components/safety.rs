@@ -202,6 +202,7 @@ mod tests {
     fn verdict(status: SafetyStatus, reasons: Vec<SafetyReason>) -> MemberVerdict {
         MemberVerdict {
             member_alias: "Ana".into(),
+            member_ref: Some([1; 32]),
             status,
             confidence_bp: ConfidenceBp::CERTAIN,
             reasons,
