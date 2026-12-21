@@ -60,6 +60,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use sazn_core::num::CentiStars;
+use sazn_nexus::SealedReceipt;
 use sazn_proto::ReviewEligibility;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -71,6 +72,7 @@ use crate::constraints::constraints_gate_passes;
 use crate::error::AppError;
 use crate::households::member_ref;
 use crate::state::AppState;
+use crate::verified_cook_receipt::{issue, IssueError, ReceiptSealer};
 
 /// Machine-readable code of the review gate refusal.
 pub const VERIFIED_COOK_REQUIRED: &str = "VERIFIED_COOK_REQUIRED";
@@ -91,6 +93,10 @@ pub const COOK_NOT_VERIFIED: &str = "COOK_NOT_VERIFIED";
 /// attested.
 pub const COOK_ALREADY_ATTESTED: &str = "COOK_ALREADY_ATTESTED";
 
+/// Machine-readable code of a cook whose stored rows cannot fill an
+/// attestation.
+pub const ATTESTATION_NOT_POSSIBLE: &str = "ATTESTATION_NOT_POSSIBLE";
+
 /// Domain separator of the household reference hash.
 const HOUSEHOLD_REF_DOMAIN: &[u8] = b"sazn.household_ref.v1";
 
@@ -109,7 +115,12 @@ pub struct VerifiedCookRequest {
 }
 
 /// Confirmation of one recorded cook.
-#[derive(Debug, Clone, Serialize)]
+///
+/// The receipt fields are present only when a sealer is configured: they are
+/// the identifiers of the attestation `NexusZT` sealed, so an offline client
+/// can fetch and verify the bundle. Without a sealer the cook is recorded
+/// unsealed and they are omitted - never defaulted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerifiedCookResponse {
     /// Record UUID.
     pub id: Uuid,
@@ -117,6 +128,41 @@ pub struct VerifiedCookResponse {
     pub recipe_id: Uuid,
     /// The review gate is open for this account and recipe.
     pub can_review: bool,
+    /// Full lowercase hex id of the sealed receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_id_hex: Option<String>,
+    /// Leaf position of the receipt in the log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaf_index: Option<u64>,
+    /// Number of leaves the checkpoint commits to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree_size: Option<u64>,
+}
+
+impl VerifiedCookResponse {
+    /// A cook recorded without a sealed receipt (no sealer configured).
+    fn unsealed(id: Uuid, recipe_id: Uuid) -> Self {
+        Self {
+            id,
+            recipe_id,
+            can_review: true,
+            receipt_id_hex: None,
+            leaf_index: None,
+            tree_size: None,
+        }
+    }
+
+    /// A cook whose attestation the sidecar sealed.
+    fn sealed(id: Uuid, recipe_id: Uuid, sealed: &SealedReceipt) -> Self {
+        Self {
+            id,
+            recipe_id,
+            can_review: true,
+            receipt_id_hex: Some(sealed.receipt_id_hex()),
+            leaf_index: Some(sealed.leaf_index),
+            tree_size: Some(sealed.tree_size),
+        }
+    }
 }
 
 /// Whether `uid` has a Verified Cook of `recipe_id`.
@@ -167,15 +213,23 @@ pub async fn review_eligibility(
 
 /// Records one Verified Cook (`POST /api/verified-cooks`).
 ///
+/// When the deployment configures a receipt sealer (`SAZN_NEXUS_TOKEN`), the
+/// cook is recorded by [`issue`], which re-validates every fact from the
+/// database and seals the attestation through `NexusZT`, and the response
+/// carries the sealed receipt identifiers. Without a sealer the cook is
+/// recorded unsealed, exactly as before, and the response omits them
+/// (see [`crate::verified_cook_receipt`] for the documented degradation).
+///
 /// # Errors
 ///
 /// Returns `400` for a malformed body or a rating out of range; `401` without
 /// a valid token; `403` when the recipe has no household or its evaluation is
-/// not all-`SAFE`; `404` when the account, the caller's recipe or the
-/// caller's cook session does not exist; `409 COOK_NOT_VERIFIED` when the
-/// session is not completed with feedback or the evaluation does not describe
-/// the current household; `409 COOK_ALREADY_ATTESTED` when the session was
-/// already attested; and `503` when Postgres is unreachable.
+/// not all-`SAFE`; `404` when the account, the caller's recipe, the caller's
+/// membership or the caller's cook session does not exist; `409
+/// COOK_NOT_VERIFIED` when the session is not completed with feedback or the
+/// evaluation does not describe the current household; `409
+/// COOK_ALREADY_ATTESTED` when the session was already attested; `502`/`503`/
+/// `504` when the sealer fails; and `503` when Postgres is unreachable.
 pub async fn create_verified_cook(
     State(state): State<Arc<AppState>>,
     AuthUser { subject }: AuthUser,
@@ -184,16 +238,101 @@ pub async fn create_verified_cook(
     let Json(request) = payload.map_err(|rejection| AppError::BadRequest {
         detail: rejection.body_text(),
     })?;
-    let response = record(&state.db, &subject, &request).await?;
+    let response = match state.sealer.as_deref() {
+        Some(sealer) => issue_and_record(&state.db, &subject, &request, sealer).await?,
+        None => record(&state.db, &subject, &request).await?,
+    };
     tracing::info!(
         uid = %subject,
         recipe_id = %request.recipe_id,
+        sealed = response.receipt_id_hex.is_some(),
         "verified cook recorded"
     );
     Ok((StatusCode::CREATED, Json(response)))
 }
 
+/// Records a Verified Cook by issuing its sealed receipt.
+///
+/// [`issue`] owns every check: the session is completed, the stored
+/// evaluation is all-`SAFE` and describes the current household, the caller
+/// is one of its members, the constraints are fresh and the feedback rating
+/// exists. The request rating is validated for shape only: the attested
+/// rating is the one stored with the session's feedback, a server fact.
+async fn issue_and_record(
+    pool: &PgPool,
+    uid: &str,
+    request: &VerifiedCookRequest,
+    sealer: &dyn ReceiptSealer,
+) -> Result<VerifiedCookResponse, AppError> {
+    CentiStars::new(request.rating_centi).map_err(|_| AppError::BadRequest {
+        detail: format!(
+            "rating_centi must be an integer between 0 and {}",
+            CentiStars::MAX
+        ),
+    })?;
+    let issued = issue(
+        pool,
+        uid,
+        request.recipe_id,
+        request.cook_session_id,
+        sealer,
+    )
+    .await
+    .map_err(issue_error)?;
+    Ok(VerifiedCookResponse::sealed(
+        issued.verified_cook_id,
+        request.recipe_id,
+        &issued.sealed,
+    ))
+}
+
+/// Maps a refused or failed issuance to the endpoint's problem document.
+///
+/// Safety and cook refusals reuse the codes the unsealed path already
+/// returns, so the endpoint's contract does not change with the deployment's
+/// sealer configuration. The sidecar's own message is never disclosed.
+fn issue_error(error: IssueError) -> AppError {
+    match error {
+        IssueError::NotCompleted => AppError::Conflict {
+            code: COOK_NOT_VERIFIED,
+            detail: "the cook session is not completed: a Verified Cook is a finished cook"
+                .to_owned(),
+        },
+        IssueError::NotAllSafe => AppError::Forbidden {
+            code: SAFETY_NOT_VERIFIED,
+            detail: "the stored evaluation is missing or not every member is SAFE".to_owned(),
+        },
+        IssueError::MembershipChanged => AppError::Conflict {
+            code: COOK_NOT_VERIFIED,
+            detail: "the stored evaluation does not describe the current household members"
+                .to_owned(),
+        },
+        IssueError::ConstraintsChanged => AppError::Conflict {
+            code: COOK_NOT_VERIFIED,
+            detail: "a member constraint changed after the stored evaluation".to_owned(),
+        },
+        IssueError::NoFeedback => AppError::Conflict {
+            code: COOK_NOT_VERIFIED,
+            detail: "the cook session has no feedback rating".to_owned(),
+        },
+        IssueError::AlreadyAttested => already_attested(),
+        // The recipe is addressed through the caller's own session; a
+        // non-member is told nothing more than a missing resource.
+        IssueError::NotAMember => AppError::NotFound,
+        IssueError::NotSealed(nexus) => AppError::Nexus(nexus),
+        IssueError::NotAttestable => AppError::Forbidden {
+            code: ATTESTATION_NOT_POSSIBLE,
+            detail: "the stored rows cannot fill a Verified Cook attestation".to_owned(),
+        },
+        IssueError::Database(error) => AppError::Database(error),
+    }
+}
+
 /// Stores one Verified Cook of `uid` and returns the confirmation.
+///
+/// This is the unsealed path, used when no receipt sealer is configured: the
+/// row is recorded without a cryptographic attestation and the response has
+/// no receipt fields.
 ///
 /// # Errors
 ///
@@ -264,11 +403,7 @@ pub async fn record(
         }
         Err(error) => return Err(error.into()),
     }
-    Ok(VerifiedCookResponse {
-        id,
-        recipe_id: request.recipe_id,
-        can_review: true,
-    })
+    Ok(VerifiedCookResponse::unsealed(id, request.recipe_id))
 }
 
 /// Checks that `uid` belongs to the recipe's household and that the stored

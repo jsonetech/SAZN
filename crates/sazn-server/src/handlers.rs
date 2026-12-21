@@ -170,6 +170,13 @@ pub async fn usage(
 
 /// Evaluates a recipe's safety. Never gated (RS-09).
 ///
+/// Provisional: the engine is not wired, so this endpoint computes and stores
+/// nothing. It does not call `constraints::record_evaluation_snapshot`
+/// either: stamping today's constraint snapshot onto an older stored
+/// evaluation would claim it read constraints it never saw. The stored
+/// evaluation, its engine and knowledge versions and its sealed receipt id
+/// still have no production writer.
+///
 /// # Errors
 ///
 /// Returns `400` for a malformed body and `404`/`503` when the user cannot be

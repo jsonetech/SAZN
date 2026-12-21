@@ -19,6 +19,7 @@ use sazn_server::ssrf::{
 };
 use sazn_server::state::AppState;
 use sazn_server::tts::TtsService;
+use sazn_server::verified_cook_receipt;
 use sazn_server::voice::VoiceService;
 use sazn_server::{db, telemetry};
 
@@ -80,6 +81,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if billing.is_none() {
         tracing::info!("Stripe is not configured: checkout, portal and webhooks answer 503");
     }
+    let sealer = verified_cook_receipt::sealer_from_config(&config)?;
+    if sealer.is_none() {
+        tracing::info!(
+            "NexusZT sealing is not configured: verified cooks are recorded without a sealed receipt"
+        );
+    }
     let bind_addr = config.bind_addr;
     let state = Arc::new(AppState {
         db: pool,
@@ -93,6 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         voice,
         tts,
         billing,
+        sealer,
     });
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;

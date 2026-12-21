@@ -245,6 +245,10 @@ pub struct AppConfig {
     pub stripe_webhook_tolerance_secs: u64,
     /// The `NexusZT` sidecar base URL.
     pub nexus_base_url: String,
+    /// The `NexusZT` sidecar bearer token (`SAZN_NEXUS_TOKEN`). Never logged.
+    /// `None` disables sealed Verified Cook receipts: the cook is recorded
+    /// without a cryptographic attestation.
+    pub nexus_token: Option<Redacted>,
     /// The `NexusZT` sidecar timeout.
     pub nexus_timeout_ms: u64,
     /// Maximum request body (`SAZN_REQUEST_BODY_LIMIT_BYTES`, 10 MiB).
@@ -288,6 +292,7 @@ impl Default for AppConfig {
             stripe_timeout_ms: 10_000,
             stripe_webhook_tolerance_secs: 300,
             nexus_base_url: "http://127.0.0.1:3002".to_owned(),
+            nexus_token: None,
             nexus_timeout_ms: 5_000,
             request_body_limit_bytes: 10 * 1024 * 1024,
             request_timeout_secs: 60,
@@ -316,6 +321,7 @@ impl AppConfig {
         let nexus_base_url = env
             .var("SAZN_NEXUS_BASE_URL")
             .unwrap_or(defaults.nexus_base_url);
+        let nexus_token = env.var("SAZN_NEXUS_TOKEN").map(Redacted::new);
         let oidc = load_oidc(env)?;
         let Providers {
             ai: ai_provider,
@@ -327,6 +333,7 @@ impl AppConfig {
             bind_addr,
             database_url,
             nexus_base_url,
+            nexus_token,
             oidc,
             ai_provider,
             voice_provider,
@@ -766,6 +773,21 @@ mod tests {
                 "{key}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn nexus_token_is_optional_and_redacted() -> Result<(), ConfigError> {
+        let config = AppConfig::from_env(&FakeEnv::default())?;
+        assert!(config.nexus_token.is_none());
+        let env = FakeEnv::new(&[("SAZN_NEXUS_TOKEN", "nxs-super-secret")]);
+        let config = AppConfig::from_env(&env)?;
+        assert!(config.nexus_token.is_some());
+        // The base URL keeps its documented default next to the token.
+        assert_eq!(config.nexus_base_url, "http://127.0.0.1:3002");
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("nxs-super-secret"));
+        assert!(rendered.contains("Redacted"));
         Ok(())
     }
 

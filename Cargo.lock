@@ -15,6 +15,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -2329,7 +2330,7 @@ checksum = "60993920e071b0c9b66f14e2b32740a4e27ffc82854dcd72035887f336a09a28"
 [[package]]
 name = "nexus-acp"
 version = "0.1.0"
-source = "git+https://github.com/jsonetech/NexusZT?rev=8b11b467d1cb#8b11b467d1cb8fe371c127d0f1d55589b90ef0c9"
+source = "git+https://github.com/jsonetech/NexusZT?rev=7997a4d#7997a4dba706f8e32f1ec5041371b6f8c66b7802"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -4410,7 +4411,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
