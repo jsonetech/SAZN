@@ -14,6 +14,7 @@ pub mod billing;
 pub mod cook;
 pub mod recipe;
 pub mod safety;
+pub mod seal;
 pub mod tts;
 pub mod voice;
 
@@ -30,5 +31,6 @@ pub use safety::{
     MemberVerdict, RtsLabel, SafetyEvaluation, SafetyReason, SafetyReasonCode, SafetyStatus,
     VerdictFreshness,
 };
+pub use seal::SealView;
 pub use tts::{TtsRequest, TtsSpeech};
 pub use voice::{LiveVoiceToken, VoiceSessionRequest};

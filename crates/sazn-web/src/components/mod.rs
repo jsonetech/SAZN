@@ -9,6 +9,7 @@ pub mod review;
 pub mod safety;
 pub mod speak;
 pub mod states;
+pub mod verification_seal;
 pub mod voice;
 
 pub use auth::AuthGate;
@@ -29,4 +30,5 @@ pub use review::{ReviewList, ReviewPane};
 pub use safety::{ConfidenceField, RtsBadge, SafetyBadge, SafetySeal};
 pub use speak::SpeakStepButton;
 pub use states::{EmptyState, ErrorState, OfflineState, RestrictedState, Skeleton, SkeletonKind};
+pub use verification_seal::VerificationSeal;
 pub use voice::VoiceCommandBar;

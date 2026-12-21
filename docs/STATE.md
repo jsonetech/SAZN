@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: spec SAZN×NexusZT slices 1-2 (restricciones persistidas + tally + kinds/payloads de recibo) en `feat/receipt-kinds-payloads` (merge de main) | Última verificación: 2026-12-21
+- Fase actual: spec SAZN×NexusZT slices 1-3 (restricciones + tally + kinds/payloads + sello) - entregando `feat/verification-seal` | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -28,15 +28,16 @@
   - Revisión externa 4 (2026-12-21): identidad de miembro en los veredictos - `member_ref` = SHA-256(dominio ‖ household_id ‖ uid) en `sazn_proto::MemberVerdict`; el gate compara el multiconjunto de identidades con `household_members` (altas/bajas/swap/duplicados rechazan) y exige evaluación no anterior al alta más reciente; 630 tests del workspace con Postgres (ADR-0020)
   - Spec SAZN×NexusZT (2026-12-21): restricciones de miembro persistidas (`0007_member_constraints.sql`: FK compuesta a `household_members`, trigger de `modified_at`, snapshot en `recipes.constraints_snapshot_at`; `sazn-server::constraints` con endpoints OIDC) y gate de k-anonimato + display de dos números (`sazn-server::tally`, MIN_K 50, RS-29/RS-30); el gate de Verified Cook rechaza si las restricciones cambiaron desde la evaluación; 29 tests Postgres (ADR-0021/0022)
   - Spec SAZN×NexusZT slice 2 (2026-12-21): `sazn-receipt` con registro cerrado de 9 kinds (`ReceiptKind`: códigos estables, `from_code` fail-closed, `proves()`) y 7 payloads de atestación (Verified Cook nombra la sesión persistida, nunca un bool de completed; `OpaqueId` en vez de `uuid` por allowlist del crate; numéricos reexportados de `sazn-core::num`); `SAFETY_EVALUATION_KIND` derivado del registro (ADR-0023)
+  - Spec SAZN×NexusZT slice 3 (2026-12-21): sello de verificación visible - `sazn_proto::SealView` (id corto, fecha, engine, posición hoja/árbol, anclado, URL del bundle) y `sazn-web::VerificationSeal` con el límite escrito en es/ca/en (prueba autoría y fecha, no corrección); 13 claves `seal.*` con paridad (ADR-0024)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit del merge de `feat/receipt-kinds-payloads` con main; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit del merge de `feat/verification-seal` con main y su PR; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0023
+  - ADR-0001 … ADR-0024
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
