@@ -22,6 +22,7 @@ use sazn_server::billing::{BillingService, BillingSettings, PriceCatalog};
 use sazn_server::config::{AppConfig, Redacted};
 use sazn_server::credits::{append_entry, load_account, LedgerEntry, LedgerKind};
 use sazn_server::db;
+use sazn_server::households::MAX_HOUSEHOLD_MEMBERS;
 use sazn_server::layers::rate_limit::RateLimitState;
 use sazn_server::policy::PolicyEngine;
 use sazn_server::realtime::Notifier;
@@ -260,6 +261,12 @@ async fn cleanup_account(pool: &PgPool, uid: &str) -> Result<(), Box<dyn Error>>
         .bind(uid)
         .execute(pool)
         .await?;
+    // An owned household blocks the user delete (owner foreign key); the
+    // membership of other households cascades with the account row.
+    sqlx::query("DELETE FROM households WHERE owner_uid = $1")
+        .bind(uid)
+        .execute(pool)
+        .await?;
     sqlx::query("DELETE FROM users WHERE uid = $1")
         .bind(uid)
         .execute(pool)
@@ -283,12 +290,33 @@ async fn seed_user_recipe(
 }
 
 /// Inserts one recipe of an existing user; returns the recipe id.
+///
+/// When it names a household, the household row and the owner's membership
+/// exist first: `recipes.household_id` references `households(id)`
+/// (migration 0006).
 async fn seed_recipe(
     pool: &PgPool,
     uid: &str,
     title: &str,
     household: Option<Uuid>,
 ) -> Result<Uuid, Box<dyn Error>> {
+    if let Some(household) = household {
+        sqlx::query(
+            "INSERT INTO households (id, owner_uid) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(household)
+        .bind(uid)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO household_members (household_id, uid, role) \
+             VALUES ($1, $2, 'owner') ON CONFLICT DO NOTHING",
+        )
+        .bind(household)
+        .bind(uid)
+        .execute(pool)
+        .await?;
+    }
     let recipe_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO recipes (id, owner_uid, household_id, title, content, checksum) \
@@ -301,6 +329,46 @@ async fn seed_recipe(
     .execute(pool)
     .await?;
     Ok(recipe_id)
+}
+
+/// Inserts one account and one household it owns; returns the household id.
+async fn seed_household(pool: &PgPool, owner: &str) -> Result<Uuid, Box<dyn Error>> {
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Household owner')")
+        .bind(owner)
+        .execute(pool)
+        .await?;
+    let household = Uuid::new_v4();
+    sqlx::query("INSERT INTO households (id, owner_uid) VALUES ($1, $2)")
+        .bind(household)
+        .bind(owner)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO household_members (household_id, uid, role) VALUES ($1, $2, 'owner')")
+        .bind(household)
+        .bind(owner)
+        .execute(pool)
+        .await?;
+    Ok(household)
+}
+
+/// Inserts one account and adds it to `household` as a member.
+async fn add_household_member(
+    pool: &PgPool,
+    household: Uuid,
+    member: &str,
+) -> Result<(), Box<dyn Error>> {
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Household member')")
+        .bind(member)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO household_members (household_id, uid, role) VALUES ($1, $2, 'member')",
+    )
+    .bind(household)
+    .bind(member)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Inserts one fully verified cook of `recipe_id` for `uid`; returns its id.
@@ -413,8 +481,8 @@ async fn insert_cook_session(
     Ok(id)
 }
 
-/// One authenticated request to a cook-session route.
-fn cook_request(
+/// One authenticated request, JSON content type when it carries a body.
+fn authed_request(
     method: &str,
     path: &str,
     body: Option<String>,
@@ -427,6 +495,24 @@ fn cook_request(
         builder = builder.header(header::CONTENT_TYPE, "application/json");
     }
     Ok(builder.body(Body::from(body.unwrap_or_default()))?)
+}
+
+/// One authenticated request to a cook-session route.
+fn cook_request(
+    method: &str,
+    path: &str,
+    body: Option<String>,
+) -> Result<Request<Body>, Box<dyn Error>> {
+    authed_request(method, path, body)
+}
+
+/// One authenticated account-deletion request.
+fn delete_account_request() -> Result<Request<Body>, Box<dyn Error>> {
+    Ok(Request::builder()
+        .method("DELETE")
+        .uri("/api/account")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .body(Body::empty())?)
 }
 
 /// One authenticated Verified Cook request.
@@ -462,21 +548,39 @@ async fn status_of(
     Ok(router(Arc::clone(state)).oneshot(request).await?.status())
 }
 
-/// One stored safety evaluation with a single member in `status`.
-fn all_safe_evaluation(status: SafetyStatus) -> serde_json::Value {
+/// The account export document of `uid` through the HTTP route.
+async fn export_of(pool: &PgPool, uid: &str) -> Result<serde_json::Value, Box<dyn Error>> {
+    let request = Request::builder()
+        .uri("/api/account/export")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .body(Body::empty())?;
+    let response = router(app_state(pool, uid)?).oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    response_json(response).await
+}
+
+/// One stored safety evaluation with `members` verdicts in `status`.
+fn all_safe_evaluation_with(status: SafetyStatus, members: usize) -> serde_json::Value {
     let evaluation = SafetyEvaluation {
-        by_member: vec![MemberVerdict {
-            member_alias: "Ana".to_owned(),
-            status,
-            confidence_bp: ConfidenceBp::CERTAIN,
-            reasons: Vec::new(),
-        }],
+        by_member: (0..members)
+            .map(|index| MemberVerdict {
+                member_alias: format!("Member {index}"),
+                status,
+                confidence_bp: ConfidenceBp::CERTAIN,
+                reasons: Vec::new(),
+            })
+            .collect(),
         rts: RtsLabel::Verified,
         freshness: VerdictFreshness::Fresh,
         evaluated_at_epoch_s: 1_700_000_000,
         engine_version: "1.0.0".to_owned(),
     };
     serde_json::to_value(evaluation).unwrap_or(serde_json::Value::Null)
+}
+
+/// One stored safety evaluation with a single member in `status`.
+fn all_safe_evaluation(status: SafetyStatus) -> serde_json::Value {
+    all_safe_evaluation_with(status, 1)
 }
 
 /// Stores `evaluation` as the recipe's cached safety evaluation.
@@ -1297,6 +1401,437 @@ async fn verified_cooks_are_recorded_by_the_server_under_the_caller() -> Result<
 
     cleanup_account(&pool, &uid).await?;
     cleanup_account(&pool, &stranger_uid).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn household_membership_gates_verified_cooks() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let member = format!("test-{}", Uuid::new_v4());
+    let outsider = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    add_household_member(&pool, household, &member).await?;
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Outsider')")
+        .bind(&outsider)
+        .execute(&pool)
+        .await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Shared", Some(household)).await?;
+    set_evaluation(
+        &pool,
+        recipe_id,
+        all_safe_evaluation_with(SafetyStatus::Safe, 2),
+    )
+    .await?;
+
+    // The owner is a member: it can attest.
+    let session = insert_cook_session(
+        &pool,
+        &owner,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    assert_eq!(
+        status_of(
+            &app_state(&pool, &owner)?,
+            verified_cook_request(recipe_id, session, 450)?
+        )
+        .await?,
+        StatusCode::CREATED
+    );
+
+    // Another household member can attest too; before the member table only
+    // the recipe owner could.
+    let session = insert_cook_session(
+        &pool,
+        &member,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    assert_eq!(
+        status_of(
+            &app_state(&pool, &member)?,
+            verified_cook_request(recipe_id, session, 400)?
+        )
+        .await?,
+        StatusCode::CREATED
+    );
+
+    // A non-member gets the same 404 as a missing recipe and stores nothing.
+    let session = insert_cook_session(
+        &pool,
+        &outsider,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    assert_eq!(
+        status_of(
+            &app_state(&pool, &outsider)?,
+            verified_cook_request(recipe_id, session, 400)?
+        )
+        .await?,
+        StatusCode::NOT_FOUND
+    );
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE uid = $1")
+        .bind(&outsider)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(stored, 0);
+
+    // An evaluation that no longer covers every member refuses the cook.
+    set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    let session = insert_cook_session(
+        &pool,
+        &member,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    let response = router(app_state(&pool, &member)?)
+        .oneshot(verified_cook_request(recipe_id, session, 400)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let problem = response_json(response).await?;
+    assert_eq!(
+        problem.pointer("/code"),
+        Some(&serde_json::json!("SAFETY_NOT_VERIFIED"))
+    );
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &member).await?;
+    cleanup_account(&pool, &outsider).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn household_membership_is_created_listed_and_owner_managed() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let member = format!("test-{}", Uuid::new_v4());
+    let outsider = format!("test-{}", Uuid::new_v4());
+    for uid in [&owner, &member, &outsider] {
+        sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Managed')")
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+    }
+    let owner_app = router(app_state(&pool, &owner)?);
+
+    // One household per account: the second creation conflicts.
+    let response = owner_app
+        .clone()
+        .oneshot(authed_request("POST", "/api/households", None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = response_json(response).await?;
+    assert_eq!(body.pointer("/role"), Some(&serde_json::json!("owner")));
+    assert_eq!(
+        body.pointer("/members")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    let response = owner_app
+        .clone()
+        .oneshot(authed_request("POST", "/api/households", None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    // The owner adds a member by uid; the member can read but not mutate.
+    let add = |uid: &str| format!("{{\"uid\":\"{uid}\"}}");
+    let response = owner_app
+        .clone()
+        .oneshot(authed_request(
+            "POST",
+            "/api/households/members",
+            Some(add(&member)),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let member_app = router(app_state(&pool, &member)?);
+    let response = member_app
+        .clone()
+        .oneshot(authed_request("GET", "/api/households/members", None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await?;
+    assert_eq!(
+        body.pointer("/members")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+    let response = member_app
+        .clone()
+        .oneshot(authed_request(
+            "POST",
+            "/api/households/members",
+            Some(add(&outsider)),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // An unknown account is 404; adding the member again conflicts.
+    for (uid, expected) in [
+        ("nobody-with-this-id", StatusCode::NOT_FOUND),
+        (member.as_str(), StatusCode::CONFLICT),
+    ] {
+        let response = owner_app
+            .clone()
+            .oneshot(authed_request(
+                "POST",
+                "/api/households/members",
+                Some(add(uid)),
+            )?)
+            .await?;
+        assert_eq!(response.status(), expected, "{uid}");
+    }
+
+    // An account without a household has nothing to list.
+    let response = router(app_state(&pool, &outsider)?)
+        .oneshot(authed_request("GET", "/api/households/members", None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &member).await?;
+    cleanup_account(&pool, &outsider).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn household_owner_removes_a_member() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let member = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    add_household_member(&pool, household, &member).await?;
+    let member_recipe = seed_recipe(&pool, &member, "Member recipe", Some(household)).await?;
+    let owner_app = router(app_state(&pool, &owner)?);
+    let remove = |uid: &str| format!("/api/households/members/{uid}");
+
+    // The owner cannot remove itself...
+    let response = owner_app
+        .clone()
+        .oneshot(authed_request("DELETE", &remove(&owner), None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    // ...but removes the member, once.
+    let response = owner_app
+        .clone()
+        .oneshot(authed_request("DELETE", &remove(&member), None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = owner_app
+        .clone()
+        .oneshot(authed_request("DELETE", &remove(&member), None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    // Leaving withdraws the member's recipe from the household.
+    let household_of_recipe: Option<Uuid> =
+        sqlx::query_scalar("SELECT household_id FROM recipes WHERE id = $1")
+            .bind(member_recipe)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(household_of_recipe, None);
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &member).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn household_member_limit_is_enforced() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Limit owner')")
+        .bind(&owner)
+        .execute(&pool)
+        .await?;
+    let app = router(app_state(&pool, &owner)?);
+    let response = app
+        .clone()
+        .oneshot(authed_request("POST", "/api/households", None)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    // The owner plus five members fill the household (DESIGN: 2-6).
+    let mut members = Vec::new();
+    for _ in 1..MAX_HOUSEHOLD_MEMBERS {
+        let uid = format!("test-{}", Uuid::new_v4());
+        sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Limit member')")
+            .bind(&uid)
+            .execute(&pool)
+            .await?;
+        let body = format!("{{\"uid\":\"{uid}\"}}");
+        let response = app
+            .clone()
+            .oneshot(authed_request(
+                "POST",
+                "/api/households/members",
+                Some(body),
+            )?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        members.push(uid);
+    }
+    let extra = format!("test-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Limit extra')")
+        .bind(&extra)
+        .execute(&pool)
+        .await?;
+    let body = format!("{{\"uid\":\"{extra}\"}}");
+    let response = app
+        .clone()
+        .oneshot(authed_request(
+            "POST",
+            "/api/households/members",
+            Some(body),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let problem = response_json(response).await?;
+    assert_eq!(
+        problem.pointer("/code"),
+        Some(&serde_json::json!("HOUSEHOLD_MEMBER_LIMIT"))
+    );
+
+    cleanup_account(&pool, &owner).await?;
+    for uid in members {
+        cleanup_account(&pool, &uid).await?;
+    }
+    cleanup_account(&pool, &extra).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_includes_household_membership() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let member = format!("test-{}", Uuid::new_v4());
+    let outsider = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    add_household_member(&pool, household, &member).await?;
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'No household')")
+        .bind(&outsider)
+        .execute(&pool)
+        .await?;
+
+    // The owner's export carries the household and the members it manages.
+    let export = export_of(&pool, &owner).await?;
+    assert_eq!(
+        export.pointer("/households/0/id"),
+        Some(&serde_json::json!(household.to_string()))
+    );
+    assert_eq!(
+        export.pointer("/households/0/role"),
+        Some(&serde_json::json!("owner"))
+    );
+    let member_uids: Vec<&str> = export
+        .pointer("/households/0/members")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.pointer("/uid").and_then(serde_json::Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(member_uids.contains(&member.as_str()), "{export}");
+
+    // A member exports its own membership, never the other identities.
+    let export = export_of(&pool, &member).await?;
+    assert_eq!(
+        export.pointer("/households/0/role"),
+        Some(&serde_json::json!("member"))
+    );
+    assert_eq!(
+        export.pointer("/households/0/members"),
+        Some(&serde_json::json!([]))
+    );
+    assert!(!export.to_string().contains(&owner), "{export}");
+
+    // An account without a household exports an empty list.
+    let export = export_of(&pool, &outsider).await?;
+    assert_eq!(export.pointer("/households"), Some(&serde_json::json!([])));
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &member).await?;
+    cleanup_account(&pool, &outsider).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn household_deletion_rules_follow_membership() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let member = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    add_household_member(&pool, household, &member).await?;
+
+    // A member leaving never deletes the household.
+    let response = router(app_state(&pool, &member)?)
+        .oneshot(delete_account_request()?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let row: (String, i64) = sqlx::query_as(
+        "SELECT h.owner_uid, \
+           (SELECT COUNT(*) FROM household_members m WHERE m.household_id = h.id) \
+         FROM households h WHERE h.id = $1",
+    )
+    .bind(household)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row, (owner.clone(), 1));
+
+    // The owner leaving hands the household to the remaining member...
+    let heir = format!("test-{}", Uuid::new_v4());
+    add_household_member(&pool, household, &heir).await?;
+    let response = router(app_state(&pool, &owner)?)
+        .oneshot(delete_account_request()?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let row: (String, String) = sqlx::query_as(
+        "SELECT h.owner_uid, m.role FROM households h \
+         JOIN household_members m ON m.household_id = h.id WHERE h.id = $1",
+    )
+    .bind(household)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row, (heir.clone(), "owner".to_owned()));
+
+    // ...and the last member leaving deletes it.
+    let response = router(app_state(&pool, &heir)?)
+        .oneshot(delete_account_request()?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM households WHERE id = $1")
+        .bind(household)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(left, 0);
+
+    // Tombstone users left by the pseudonymized ledger cleanup.
+    sqlx::query(
+        "DELETE FROM users WHERE alias = 'Deleted account' AND uid NOT IN \
+         (SELECT DISTINCT uid FROM ai_credits_ledger)",
+    )
+    .execute(&pool)
+    .await?;
     Ok(())
 }
 

@@ -54,6 +54,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/usage", get(handlers::usage))
         .route("/api/account/export", get(handlers::account_export))
         .route("/api/account", delete(handlers::account_delete))
+        .route("/api/households", post(crate::households::create))
+        .route(
+            "/api/households/members",
+            get(crate::households::list_members).post(crate::households::add_member),
+        )
+        .route(
+            "/api/households/members/{uid}",
+            delete(crate::households::remove_member),
+        )
         .route("/api/safety/evaluate", post(handlers::safety_evaluate))
         .route("/api/import/url", post(handlers::import_url))
         .route("/api/import/text", post(handlers::import_text))
@@ -520,6 +529,48 @@ mod tests {
         );
         let response = send(&mut app, request).await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn household_routes_require_auth_and_reach_the_database() -> Result<(), Box<dyn Error>> {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let requests = || -> Result<Vec<Request<Body>>, Box<dyn Error>> {
+            Ok(vec![
+                post_json("/api/households", "")?,
+                get("/api/households/members")?,
+                post_json("/api/households/members", "{\"uid\":\"other\"}")?,
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/households/members/other")
+                    .body(Body::empty())?,
+            ])
+        };
+        // No token: a problem document, never an anonymous household.
+        for request in requests()? {
+            let response = send(&mut app, request).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                header(&response, header::CONTENT_TYPE),
+                "application/problem+json"
+            );
+        }
+        // With a token: authenticated, so the database is the only blocker.
+        for request in requests()? {
+            let response = send(&mut app, bearer(request)).await;
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        // A malformed add-member body is rejected before the database.
+        let response = send(
+            &mut app,
+            bearer(post_json("/api/households/members", "{ not json")?),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         Ok(())
     }
 

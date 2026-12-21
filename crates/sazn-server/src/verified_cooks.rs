@@ -7,22 +7,29 @@
 //!
 //! What the server checks when it records one:
 //!
-//! - the caller owns the recipe and the recipe is not soft-deleted;
+//! - the caller is a member of the recipe's household
+//!   (`household_members`, migration 0006). Membership is the access check,
+//!   so a non-member gets the same `404` as a missing recipe and the answer
+//!   never hints that it exists;
 //! - the cook session named by the request belongs to the caller, matches the
 //!   recipe, and is completed with feedback (both read from the stored
 //!   session, never from the request body);
-//! - the recipe belongs to a household (`recipes.household_id`): it is stored
-//!   as a hash, never as the id in clear;
+//! - the recipe belongs to a household (`recipes.household_id`), and the
+//!   pseudonymous reference is derived from that household with the caller
+//!   as per-user salt - never the id in clear;
 //! - the stored safety evaluation exists and every member is `SAFE`
 //!   ([`sazn_proto::SafetyEvaluation::all_members_safe`]), which excludes both
-//!   `WARNING` and `UNKNOWN`.
+//!   `WARNING` and `UNKNOWN`, and it carries one verdict per current
+//!   household member.
 //!
 //! What it cannot check yet, and why (documented, never silently trusted):
 //!
-//! - household membership: there is no household/member table, so the
-//!   recorded reference is the recipe's household and the caller's membership
-//!   in it cannot be verified. Only the recipe owner may record a cook until
-//!   that model exists.
+//! - that the stored evaluation really describes this household's members at
+//!   cook time: a verdict carries a member alias, not the account id, so only
+//!   the member count is comparable. A member added or removed after the
+//!   evaluation refuses the cook (count mismatch), but a same-size swap of
+//!   members is undetectable, and the evaluation may predate other changes.
+//!   Per-member identity needs the engine to store a member reference.
 //!
 //! The account link is what the server does own: a cook always belongs to the
 //! authenticated caller, and the review gate only trusts rows of the caller.
@@ -173,11 +180,11 @@ pub async fn create_verified_cook(
 ///
 /// Returns [`AppError::BadRequest`] for a rating out of range,
 /// [`AppError::Conflict`] when the named cook session is not completed with
-/// feedback or was already attested, [`AppError::Forbidden`] when the server
-/// cannot verify the household or the all-`SAFE` evaluation,
-/// [`AppError::NotFound`] when the account, the caller's recipe or the
-/// caller's session does not exist, and [`AppError::Database`] when Postgres
-/// fails.
+/// feedback or was already attested, [`AppError::Forbidden`] when the recipe
+/// has no household or the stored evaluation is not all-`SAFE` for every
+/// member, [`AppError::NotFound`] when the account, the recipe (or the
+/// caller's membership in its household) or the caller's session does not
+/// exist, and [`AppError::Database`] when Postgres fails.
 pub async fn record(
     pool: &PgPool,
     uid: &str,
@@ -209,12 +216,16 @@ pub async fn record(
                 .to_owned(),
         });
     }
+    // The recipe is addressable by any member of its household; membership
+    // below is the access check, so a non-member gets the same 404 as a
+    // missing recipe.
     let row = sqlx::query(
-        "SELECT household_id, safety_evaluation FROM recipes \
-         WHERE id = $1 AND owner_uid = $2 AND deleted_at IS NULL",
+        "SELECT r.household_id, r.safety_evaluation, \
+           (SELECT COUNT(*) FROM household_members m WHERE m.household_id = r.household_id) \
+             AS household_members \
+         FROM recipes r WHERE r.id = $1 AND r.deleted_at IS NULL",
     )
     .bind(request.recipe_id)
-    .bind(uid)
     .fetch_optional(pool)
     .await?
     .ok_or(AppError::NotFound)?;
@@ -225,11 +236,24 @@ pub async fn record(
             detail: "the recipe has no household and a Verified Cook needs one".to_owned(),
         });
     };
+    let is_member: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM household_members WHERE household_id = $1 AND uid = $2)",
+    )
+    .bind(household_id)
+    .bind(uid)
+    .fetch_one(pool)
+    .await?;
+    if !is_member {
+        return Err(AppError::NotFound);
+    }
+    let household_members: i64 = row.try_get("household_members")?;
     let evaluation: Option<serde_json::Value> = row.try_get("safety_evaluation")?;
-    if !evaluation_is_all_safe(evaluation.as_ref()) {
+    if !evaluation_covers_household(evaluation.as_ref(), household_members) {
         return Err(AppError::Forbidden {
             code: SAFETY_NOT_VERIFIED,
-            detail: "the stored evaluation is missing or not every member is SAFE".to_owned(),
+            detail: "the stored evaluation is missing, not every member is SAFE, or it \
+                     does not cover every household member"
+                .to_owned(),
         });
     }
     let id = Uuid::new_v4();
@@ -242,7 +266,7 @@ pub async fn record(
     .bind(id)
     .bind(request.recipe_id)
     .bind(uid)
-    .bind(household_ref(household_id))
+    .bind(household_ref(household_id, uid))
     .bind(rating_centi)
     .bind(facts.completed)
     .bind(facts.feedback_present)
@@ -307,23 +331,40 @@ fn already_attested() -> AppError {
     }
 }
 
-/// Whether a stored evaluation exists and every member is `SAFE`.
+/// Whether a stored evaluation is all-`SAFE` and covers every current
+/// household member.
 ///
-/// Anything else (absent, unreadable, `WARNING`, `UNKNOWN`, empty household)
-/// is not verified: the golden rule never turns missing proof into `SAFE`.
-fn evaluation_is_all_safe(evaluation: Option<&serde_json::Value>) -> bool {
-    evaluation
+/// Anything else (absent, unreadable, `WARNING`, `UNKNOWN`, empty household,
+/// a member count mismatch) is not verified: the golden rule never turns
+/// missing proof into `SAFE`.
+///
+/// The member *identity* is not checkable here: a verdict carries an alias,
+/// not the account id, so the count is the only comparable fact. A member
+/// added or removed after the evaluation refuses the cook; a same-size swap
+/// stays undetectable, as documented in the module header.
+fn evaluation_covers_household(
+    evaluation: Option<&serde_json::Value>,
+    household_members: i64,
+) -> bool {
+    let Some(evaluation) = evaluation
         .cloned()
         .and_then(|value| serde_json::from_value::<sazn_proto::SafetyEvaluation>(value).ok())
-        .is_some_and(|evaluation| evaluation.all_members_safe())
+    else {
+        return false;
+    };
+    usize::try_from(household_members).is_ok_and(|members| {
+        members > 0 && members == evaluation.by_member.len() && evaluation.all_members_safe()
+    })
 }
 
-/// Pseudonymous household reference: SHA-256 of a domain tag and the
-/// household UUID bytes. The id never appears in clear.
-fn household_ref(household_id: Uuid) -> Vec<u8> {
+/// Pseudonymous household reference: SHA-256 of a domain tag, the household
+/// UUID bytes and the caller's uid as per-user salt (SAFETY.md section 2:
+/// `SHA-256(household_id || salt_por_usuario)`). Neither id appears in clear.
+fn household_ref(household_id: Uuid, uid: &str) -> Vec<u8> {
     let mut hasher = Sha256::new();
     hasher.update(HOUSEHOLD_REF_DOMAIN);
     hasher.update(household_id.as_bytes());
+    hasher.update(uid.as_bytes());
     hasher.finalize().to_vec()
 }
 
@@ -333,7 +374,7 @@ mod tests {
     use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
     use uuid::Uuid;
 
-    use super::{evaluation_is_all_safe, household_ref};
+    use super::{evaluation_covers_household, household_ref};
 
     fn evaluation(statuses: &[SafetyStatus]) -> SafetyEvaluation {
         SafetyEvaluation {
@@ -358,38 +399,51 @@ mod tests {
     }
 
     #[test]
-    fn only_an_all_safe_evaluation_verifies_a_cook() {
+    fn only_an_all_safe_evaluation_covering_every_member_verifies_a_cook() {
         let safe = evaluation(&[SafetyStatus::Safe, SafetyStatus::Safe]);
-        assert!(evaluation_is_all_safe(stored(&safe).as_ref()));
+        assert!(evaluation_covers_household(stored(&safe).as_ref(), 2));
 
         for status in [SafetyStatus::Warning, SafetyStatus::Unknown] {
             let mixed = evaluation(&[SafetyStatus::Safe, status]);
             assert!(
-                !evaluation_is_all_safe(stored(&mixed).as_ref()),
+                !evaluation_covers_household(stored(&mixed).as_ref(), 2),
                 "{status:?}"
             );
         }
+        // A member the evaluation does not cover refuses the cook, whichever
+        // side is larger: the count is the only comparable fact.
+        assert!(!evaluation_covers_household(stored(&safe).as_ref(), 3));
+        assert!(!evaluation_covers_household(stored(&safe).as_ref(), 1));
         // An empty household is not safe, and absent or unreadable data fails
         // closed too.
-        assert!(!evaluation_is_all_safe(stored(&evaluation(&[])).as_ref()));
-        assert!(!evaluation_is_all_safe(None));
-        assert!(!evaluation_is_all_safe(Some(
-            &serde_json::json!({"members": []})
-        )));
-        assert!(!evaluation_is_all_safe(Some(&serde_json::json!("safe"))));
+        assert!(!evaluation_covers_household(
+            stored(&evaluation(&[])).as_ref(),
+            0
+        ));
+        assert!(!evaluation_covers_household(None, 2));
+        assert!(!evaluation_covers_household(
+            Some(&serde_json::json!({"members": []})),
+            2
+        ));
+        assert!(!evaluation_covers_household(
+            Some(&serde_json::json!("safe")),
+            2
+        ));
     }
 
     #[test]
-    fn the_household_reference_is_a_deterministic_hash() {
+    fn the_household_reference_is_a_deterministic_salted_hash() {
         let household = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
-        let first = household_ref(household);
+        let first = household_ref(household, "user-1");
         assert_eq!(first.len(), 32);
-        assert_eq!(first, household_ref(household));
-        // The clear id never appears in the reference.
-        let clear = household.as_bytes();
-        assert!(!first.windows(clear.len()).any(|window| window == clear));
-        // Different households hash differently.
-        let other = Uuid::from_u128(0x0);
-        assert_ne!(first, household_ref(other));
+        assert_eq!(first, household_ref(household, "user-1"));
+        // The clear ids never appear in the reference.
+        for clear in [household.as_bytes().as_slice(), b"user-1"] {
+            assert!(!first.windows(clear.len()).any(|window| window == clear));
+        }
+        // Different households and different users hash differently: the
+        // uid is the per-user salt.
+        assert_ne!(first, household_ref(Uuid::from_u128(0x0), "user-1"));
+        assert_ne!(first, household_ref(household, "user-2"));
     }
 }
