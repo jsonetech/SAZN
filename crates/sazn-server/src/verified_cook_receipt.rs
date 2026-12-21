@@ -32,35 +32,46 @@
 //!
 //! # Wiring
 //!
-//! [`issue`] has no production caller yet:
+//! [`issue`] is the production path of `POST /api/verified-cooks`
+//! ([`crate::verified_cooks::create_verified_cook`]) when the deployment
+//! configures a sealer: `SAZN_NEXUS_TOKEN` (with `SAZN_NEXUS_BASE_URL` and
+//! `SAZN_NEXUS_TIMEOUT_MS`) builds a [`NexusClient`] over [`ReqwestTransport`]
+//! through [`sealer_from_config`], and the endpoint returns the sealed receipt
+//! identifiers. Without the token the endpoint keeps recording the Verified
+//! Cook row without a receipt, and the response carries no receipt fields.
 //!
-//! - `POST /v1/acp/receipt` does not exist in the live `NexusZT` yet
-//!   (TRUST.md §0), so no deployment can seal;
-//! - [`AppState`](crate::state::AppState) carries no [`NexusClient`], and no
-//!   bearer token is configured (`AppConfig` knows only the sidecar URL and
-//!   timeout);
-//! - the evaluate endpoint is provisional and persists neither
-//!   `recipes.safety_evaluation` nor `safety_receipt_id` nor
-//!   `constraints_snapshot_at` (`crate::constraints::record_evaluation_snapshot`
-//!   is callerless too).
+//! What still has no caller, and why:
 //!
-//! The documented placement is DESIGN A.1.3: the safety evaluation seals its
-//! own receipt and the Verified Cook links to it. When that path is wired,
-//! `POST /api/verified-cooks` (or its successor) passes the configured
-//! `NexusClient` as the sealer and returns the sealed receipt.
+//! - The evaluate endpoint is provisional (`pending_engine_wiring`): no
+//!   production path stores `recipes.safety_evaluation`,
+//!   `safety_engine_version`, `safety_knowledge_version` or
+//!   `safety_receipt_id`, so [`crate::constraints::record_evaluation_snapshot`]
+//!   stays callerless. Stamping the current constraint snapshot onto an older
+//!   stored evaluation would claim it read constraints it never saw; the
+//!   snapshot must be written by the engine in the same transaction as the
+//!   evaluation, so wiring it from the stub would be wrong, not just
+//!   incomplete.
+//! - `NexusZT`'s `POST /v1/acp/receipt` exists upstream, but its kind registry
+//!   admits only its own `Decision` and `AuditGap` kinds: a Verified Cook
+//!   ([`ReceiptKind::VerifiedCook`], code 2) is refused as not attestable
+//!   until the upstream registry admits SAZN's kinds. This client already
+//!   speaks the endpoint's actual request and response shapes.
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sazn_core::num::CentiStars;
 use sazn_nexus::transport::Transport;
-use sazn_nexus::{NexusClient, NexusError, SealedReceipt};
+use sazn_nexus::{NexusClient, NexusError, ReqwestTransport, SealedReceipt};
 use sazn_receipt::kinds::ReceiptKind;
 use sazn_receipt::payloads::{OpaqueId, VerifiedCookAttestation};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::config::AppConfig;
 use crate::constraints::constraints_are_fresh;
 use crate::households::member_ref;
 use crate::verified_cooks::{member_set_matches, stored_evaluation};
@@ -90,6 +101,31 @@ impl<T: Transport> ReceiptSealer for NexusClient<T> {
     }
 }
 
+/// Builds the production sealer from configuration, or `None` when the
+/// sidecar bearer token (`SAZN_NEXUS_TOKEN`) is absent.
+///
+/// This is the `from_config` gate of the AI, voice and TTS services: the
+/// feature exists only when its credentials do. The token is a secret: it
+/// travels only inside the transport request and [`NexusClient`]'s `Debug`
+/// prints it redacted.
+///
+/// # Errors
+///
+/// Returns [`NexusError`] when the HTTP transport cannot be built.
+pub fn sealer_from_config(
+    config: &AppConfig,
+) -> Result<Option<Arc<dyn ReceiptSealer>>, NexusError> {
+    let Some(token) = config.nexus_token.as_ref() else {
+        return Ok(None);
+    };
+    let transport = ReqwestTransport::new(
+        config.nexus_base_url.clone(),
+        Duration::from_millis(config.nexus_timeout_ms),
+    )?;
+    let client = NexusClient::new(transport).with_bearer(token.expose().to_owned());
+    Ok(Some(Arc::new(client)))
+}
+
 /// Why a Verified Cook receipt was refused.
 ///
 /// The variants are stable API codes: a client branches on [`Self::code`],
@@ -115,6 +151,9 @@ pub enum IssueError {
     /// The cook session already produced a Verified Cook.
     #[error("this cook session already produced a Verified Cook")]
     AlreadyAttested,
+    /// The caller is not a member of the recipe's household.
+    #[error("the caller is not a member of the recipe's household")]
+    NotAMember,
     /// The sidecar did not seal the attestation.
     #[error("the receipt could not be sealed: {0}")]
     NotSealed(#[from] NexusError),
@@ -138,6 +177,7 @@ impl IssueError {
             Self::NoFeedback => "COOK_NO_FEEDBACK",
             // The same code the recording endpoint already returns.
             Self::AlreadyAttested => "COOK_ALREADY_ATTESTED",
+            Self::NotAMember => "COOK_NOT_A_MEMBER",
             Self::NotSealed(_) => "RECEIPT_NOT_SEALED",
             Self::NotAttestable => "ATTESTATION_NOT_POSSIBLE",
             Self::Database(_) => "DATABASE_UNAVAILABLE",
@@ -169,6 +209,15 @@ struct RecipeProof {
     knowledge_version: String,
 }
 
+/// One issued Verified Cook receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedReceipt {
+    /// Row UUID of the Verified Cook the sealed receipt was attributed to.
+    pub verified_cook_id: Uuid,
+    /// Where the sidecar chained the attestation.
+    pub sealed: SealedReceipt,
+}
+
 /// Issues the sealed Verified Cook receipt of one completed cook.
 ///
 /// `uid` is the authenticated account; `recipe_id` and `cook_session_id` name
@@ -181,10 +230,11 @@ struct RecipeProof {
 /// account and recipe, [`IssueError::NotAllSafe`] when the stored safety proof
 /// is missing, incomplete or not all-`SAFE`,
 /// [`IssueError::MembershipChanged`] when it does not describe the current
-/// household, [`IssueError::ConstraintsChanged`] when a member constraint is
-/// newer than its snapshot, [`IssueError::NoFeedback`] without a valid rating,
-/// [`IssueError::AlreadyAttested`] when the session already produced a cook,
-/// [`IssueError::NotSealed`] when the sidecar fails,
+/// household, [`IssueError::NotAMember`] when the caller is not one of that
+/// household's members, [`IssueError::ConstraintsChanged`] when a member
+/// constraint is newer than its snapshot, [`IssueError::NoFeedback`] without a
+/// valid rating, [`IssueError::AlreadyAttested`] when the session already
+/// produced a cook, [`IssueError::NotSealed`] when the sidecar fails,
 /// [`IssueError::NotAttestable`] when the stored rows cannot fill the payload,
 /// and [`IssueError::Database`] when Postgres fails.
 pub async fn issue<S: ReceiptSealer + ?Sized>(
@@ -193,7 +243,7 @@ pub async fn issue<S: ReceiptSealer + ?Sized>(
     recipe_id: Uuid,
     cook_session_id: Uuid,
     sealer: &S,
-) -> Result<SealedReceipt, IssueError> {
+) -> Result<IssuedReceipt, IssueError> {
     // 1. The cook session is completed, for this account and recipe.
     let session = load_session(pool, uid, recipe_id, cook_session_id).await?;
     // 2-4. The stored safety proof, the current household and constraints.
@@ -207,8 +257,12 @@ pub async fn issue<S: ReceiptSealer + ?Sized>(
         return Err(IssueError::AlreadyAttested);
     }
     let receipt = sealer.seal(ReceiptKind::VerifiedCook, &payload).await?;
-    reserve_session(pool, uid, recipe_id, cook_session_id, rating_centi, &proof).await?;
-    Ok(receipt)
+    let verified_cook_id =
+        reserve_session(pool, uid, recipe_id, cook_session_id, rating_centi, &proof).await?;
+    Ok(IssuedReceipt {
+        verified_cook_id,
+        sealed: receipt,
+    })
 }
 
 /// Loads the caller's session of `recipe_id`, requiring completion.
@@ -274,8 +328,12 @@ async fn load_proof(pool: &PgPool, uid: &str, recipe_id: Uuid) -> Result<RecipeP
     if !evaluation.all_members_safe() {
         return Err(IssueError::NotAllSafe);
     }
-    // 3. Membership is current (ADR-0020).
+    // 3. Membership is current (ADR-0020), and the caller is one of it: the
+    // recording endpoint's access check, kept when issue() replaces it.
     let member_uids: Vec<String> = row.try_get("member_uids")?;
+    if !member_uids.iter().any(|member| member == uid) {
+        return Err(IssueError::NotAMember);
+    }
     let member_refs: Vec<[u8; 32]> = member_uids
         .iter()
         .map(|member| member_ref(household_id, member))
@@ -356,8 +414,9 @@ async fn already_attested(pool: &PgPool, cook_session_id: Uuid) -> Result<bool, 
 }
 
 /// Writes the Verified Cook row, attributing the sealed receipt to the
-/// session. The unique index on `cook_session_id` is the anti-replay
-/// authority: a second row is `23505`, never a second attestation.
+/// session, and returns its row UUID. The unique index on `cook_session_id`
+/// is the anti-replay authority: a second row is `23505`, never a second
+/// attestation.
 async fn reserve_session(
     pool: &PgPool,
     uid: &str,
@@ -365,16 +424,17 @@ async fn reserve_session(
     cook_session_id: Uuid,
     rating_centi: CentiStars,
     proof: &RecipeProof,
-) -> Result<(), IssueError> {
+) -> Result<Uuid, IssueError> {
     let rating_centi =
         i16::try_from(rating_centi.value()).map_err(|_| IssueError::NotAttestable)?;
+    let id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO verified_cooks \
          (id, recipe_id, uid, household_ref, all_members_safe, rating_centi, \
           completed, feedback_present, cook_session_id) \
          VALUES ($1, $2, $3, $4, true, $5, true, true, $6)",
     )
-    .bind(Uuid::new_v4())
+    .bind(id)
     .bind(recipe_id)
     .bind(uid)
     .bind(proof.household_ref.to_vec())
@@ -383,7 +443,7 @@ async fn reserve_session(
     .execute(pool)
     .await;
     match inserted {
-        Ok(done) if done.rows_affected() == 1 => Ok(()),
+        Ok(done) if done.rows_affected() == 1 => Ok(id),
         Ok(_) => Err(IssueError::AlreadyAttested),
         Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23505") => {
             Err(IssueError::AlreadyAttested)
@@ -425,7 +485,11 @@ mod tests {
     use sazn_nexus::{NexusError, SealedReceipt};
     use sazn_receipt::kinds::ReceiptKind;
 
-    use super::{decode_hash_hex, rating_of, IssueError, ReceiptSealer, SealFuture, SessionFacts};
+    use super::{
+        decode_hash_hex, rating_of, sealer_from_config, IssueError, ReceiptSealer, SealFuture,
+        SessionFacts,
+    };
+    use crate::config::{AppConfig, Redacted};
 
     /// Sealer that records what it was asked to seal and replays a canned
     /// receipt, or a failure.
@@ -479,6 +543,7 @@ mod tests {
             IssueError::ConstraintsChanged.code(),
             IssueError::NoFeedback.code(),
             IssueError::AlreadyAttested.code(),
+            IssueError::NotAMember.code(),
             IssueError::NotSealed(NexusError::Timeout).code(),
             IssueError::NotAttestable.code(),
         ];
@@ -528,6 +593,19 @@ mod tests {
                 .map(CentiStars::value),
             Some(500)
         );
+    }
+
+    #[test]
+    fn the_sealer_exists_only_with_a_configured_token() {
+        assert!(matches!(
+            sealer_from_config(&AppConfig::default()),
+            Ok(None)
+        ));
+        let configured = AppConfig {
+            nexus_token: Some(Redacted::new("nxs-super-secret".to_owned())),
+            ..AppConfig::default()
+        };
+        assert!(matches!(sealer_from_config(&configured), Ok(Some(_))));
     }
 
     #[tokio::test]

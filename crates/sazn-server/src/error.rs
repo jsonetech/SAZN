@@ -6,6 +6,7 @@
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use sazn_nexus::NexusError;
 use serde::Serialize;
 
 use crate::ai::capability::AiError;
@@ -106,6 +107,9 @@ pub enum AppError {
     /// The billing path failed.
     #[error("billing failed: {0}")]
     Billing(#[from] BillingError),
+    /// Sealing through the `NexusZT` receipt sidecar failed.
+    #[error("receipt sealing failed: {0}")]
+    Nexus(#[from] NexusError),
     /// Token verification failed.
     #[error("authentication failed: {0}")]
     Auth(#[from] AuthError),
@@ -185,6 +189,16 @@ impl AppError {
                 | BillingError::Unavailable
                 | BillingError::Rejected => StatusCode::SERVICE_UNAVAILABLE,
             },
+            Self::Nexus(error) => match error {
+                NexusError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                NexusError::Rejected { .. }
+                | NexusError::UnexpectedStatus { .. }
+                | NexusError::MalformedResponse(_)
+                | NexusError::Serialization(_) => StatusCode::BAD_GATEWAY,
+                NexusError::Transport(_) | NexusError::Upstream { .. } => {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            },
             Self::AuthUnavailable | Self::ServiceUnavailable { .. } | Self::Database(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -214,6 +228,7 @@ impl AppError {
             Self::Voice(error) => error.code(),
             Self::Tts(error) => error.code(),
             Self::Billing(error) => error.code(),
+            Self::Nexus(_) => "RECEIPT_NOT_SEALED",
             Self::Database(_) => "DATABASE_UNAVAILABLE",
             Self::ServiceUnavailable { .. } => "SERVICE_UNAVAILABLE",
             Self::Internal => "INTERNAL",
@@ -264,6 +279,7 @@ impl AppError {
             | Self::RateLimited { .. }
             | Self::AuthUnavailable
             | Self::Auth(_)
+            | Self::Nexus(_)
             | Self::Database(_)
             | Self::Internal => None,
         }
@@ -411,6 +427,30 @@ mod tests {
         .await?;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(body.contains("ENTITLEMENT_REQUIRED"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nexus_errors_map_to_the_receipt_path() -> Result<(), Box<dyn Error>> {
+        let (status, body) = body_of(AppError::Nexus(sazn_nexus::NexusError::Timeout)).await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(body.contains("RECEIPT_NOT_SEALED"));
+
+        let rejected = AppError::Nexus(sazn_nexus::NexusError::Rejected {
+            code: "KIND_NOT_ALLOWED".to_owned(),
+            message: "upstream internal detail".to_owned(),
+            retryable: false,
+        });
+        let (status, body) = body_of(rejected).await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        // The sidecar's message is never disclosed to the caller.
+        assert!(!body.contains("upstream internal detail"));
+
+        let (status, _) = body_of(AppError::Nexus(sazn_nexus::NexusError::Upstream {
+            status: 503,
+        }))
+        .await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         Ok(())
     }
 

@@ -175,6 +175,30 @@ fn app_state_with_billing(
         voice: None,
         tts: None,
         billing: billing.map(Arc::new),
+        sealer: None,
+    }))
+}
+
+/// App state for one fixed subject with a configured receipt sealer.
+fn app_state_with_sealer(
+    pool: &PgPool,
+    subject: &str,
+    sealer: Arc<dyn ReceiptSealer>,
+) -> Result<Arc<AppState>, Box<dyn Error>> {
+    let base = app_state(pool, subject)?;
+    Ok(Arc::new(AppState {
+        db: base.db.clone(),
+        config: base.config.clone(),
+        policy: Arc::clone(&base.policy),
+        auth: base.auth.clone(),
+        realtime: Notifier::new(16),
+        rate_limit: RateLimitState::new(base.config.rate_limit),
+        fetcher: Arc::clone(&base.fetcher),
+        ai: None,
+        voice: None,
+        tts: None,
+        billing: None,
+        sealer: Some(sealer),
     }))
 }
 
@@ -874,6 +898,7 @@ async fn import_text_returns_a_parsed_recipe_through_the_handler() -> Result<(),
         voice: None,
         tts: None,
         billing: None,
+        sealer: None,
     });
     let html = "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\
                 \"name\":\"Tortilla\",\"recipeIngredient\":[\"4 huevos\"],\
@@ -3016,9 +3041,9 @@ async fn verified_cook_receipt_is_derived_from_stored_facts_once() -> Result<(),
     let owner = format!("test-{}", Uuid::new_v4());
     let (recipe_id, household, session) = seed_attestable_cook(&pool, &owner).await?;
     let sealer = ReceiptFake::ok();
-    let receipt = issue(&pool, &owner, recipe_id, session, &sealer).await?;
-    assert_eq!(receipt.leaf_index, 0);
-    assert_eq!(receipt.tree_size, 1);
+    let issued = issue(&pool, &owner, recipe_id, session, &sealer).await?;
+    assert_eq!(issued.sealed.leaf_index, 0);
+    assert_eq!(issued.sealed.tree_size, 1);
 
     // Every payload field is a stored fact, never a request value.
     let received = sealer.received();
@@ -3134,8 +3159,28 @@ async fn verified_cook_receipt_refuses_unproved_facts() -> Result<(), Box<dyn Er
         Err(IssueError::MembershipChanged)
     ));
 
+    // A caller outside the household is refused like a missing resource,
+    // even with a completed session of their own for the same recipe.
+    let outsider = format!("test-{}", Uuid::new_v4());
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Outsider')")
+        .bind(&outsider)
+        .execute(&pool)
+        .await?;
+    let outsider_session = insert_cook_session(
+        &pool,
+        &outsider,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    assert!(matches!(
+        issue(&pool, &outsider, recipe_id, outsider_session, &sealer).await,
+        Err(IssueError::NotAMember)
+    ));
+
     cleanup_account(&pool, &owner).await?;
     cleanup_account(&pool, &newcomer).await?;
+    cleanup_account(&pool, &outsider).await?;
     Ok(())
 }
 
@@ -3187,9 +3232,73 @@ async fn verified_cook_receipt_refuses_stale_constraints_and_a_failed_seal(
     .bind(household)
     .execute(&pool)
     .await?;
-    let sealed = issue(&pool, &owner, recipe_id, session, &ReceiptFake::ok()).await?;
-    assert_eq!(sealed.tree_size, 1);
+    let issued = issue(&pool, &owner, recipe_id, session, &ReceiptFake::ok()).await?;
+    assert_eq!(issued.sealed.tree_size, 1);
 
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_configured_sealer_seals_through_the_handler_and_returns_the_ids(
+) -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let (recipe_id, _household, session) = seed_attestable_cook(&pool, &owner).await?;
+    let sealer = Arc::new(ReceiptFake::ok());
+    let state = app_state_with_sealer(&pool, &owner, sealer.clone())?;
+    let response = router(state)
+        .oneshot(verified_cook_request(recipe_id, session, 450)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = response_json(response).await?;
+    // The sealed identifiers come from the sidecar, in hex.
+    let expected_id = "07".repeat(32);
+    assert_eq!(
+        body.pointer("/receipt_id_hex")
+            .and_then(serde_json::Value::as_str),
+        Some(expected_id.as_str())
+    );
+    assert_eq!(body.pointer("/leaf_index"), Some(&serde_json::json!(0)));
+    assert_eq!(body.pointer("/tree_size"), Some(&serde_json::json!(1)));
+    assert_eq!(body.pointer("/can_review"), Some(&serde_json::json!(true)));
+    assert!(body.pointer("/id").is_some());
+    // The sidecar was asked once, for a Verified Cook.
+    let received = sealer.received();
+    assert_eq!(received.len(), 1);
+    assert!(matches!(
+        received.first(),
+        Some((ReceiptKind::VerifiedCook, _))
+    ));
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_seal_is_a_503_and_records_nothing() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let (recipe_id, _household, session) = seed_attestable_cook(&pool, &owner).await?;
+    let state = app_state_with_sealer(&pool, &owner, Arc::new(ReceiptFake::failing()))?;
+    let response = router(state)
+        .oneshot(verified_cook_request(recipe_id, session, 450)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response_json(response).await?;
+    assert_eq!(
+        body.pointer("/code").and_then(serde_json::Value::as_str),
+        Some("RECEIPT_NOT_SEALED")
+    );
+    let stored: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE cook_session_id = $1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, 0, "a failed seal records nothing");
     cleanup_account(&pool, &owner).await?;
     Ok(())
 }

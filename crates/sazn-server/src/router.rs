@@ -116,6 +116,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 mod tests {
     use std::error::Error;
     use std::num::NonZeroU32;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -124,6 +125,8 @@ mod tests {
     use axum::response::Response;
     use axum::Router;
     use sazn_core::num::Seconds;
+    use sazn_nexus::SealedReceipt;
+    use sazn_receipt::kinds::ReceiptKind;
     use tower::Service;
 
     use super::router;
@@ -143,6 +146,7 @@ mod tests {
     use crate::state::AppState;
     use crate::tts::provider::{FakeSpeechReply, FakeTtsProvider, SpeechAudio};
     use crate::tts::TtsService;
+    use crate::verified_cook_receipt::{ReceiptSealer, SealFuture};
     use crate::voice::provider::{EphemeralToken, FakeLiveProvider, FakeTokenReply};
     use crate::voice::{VoiceService, VoiceSettings};
 
@@ -201,6 +205,7 @@ mod tests {
             voice: None,
             tts: None,
             billing: None,
+            sealer: None,
             config,
         }))
     }
@@ -241,6 +246,50 @@ mod tests {
             voice: base.voice.clone(),
             tts: base.tts.clone(),
             billing: Some(Arc::new(billing)),
+            sealer: base.sealer.clone(),
+        })
+    }
+
+    /// Sealer that replays one canned receipt and counts how often it was
+    /// asked to seal.
+    struct CountingSealer {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ReceiptSealer for CountingSealer {
+        fn seal<'a>(
+            &'a self,
+            _kind: ReceiptKind,
+            _payload: &'a serde_json::Value,
+        ) -> SealFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(SealedReceipt {
+                    receipt_id: [7; 32],
+                    leaf_index: 0,
+                    tree_size: 1,
+                    signature: vec![9; 64],
+                    prev_hash: [8; 32],
+                })
+            })
+        }
+    }
+
+    /// The state of `base` with a configured receipt sealer.
+    fn with_sealer(base: &Arc<AppState>, sealer: Arc<dyn ReceiptSealer>) -> Arc<AppState> {
+        Arc::new(AppState {
+            db: base.db.clone(),
+            config: base.config.clone(),
+            policy: Arc::clone(&base.policy),
+            auth: base.auth.clone(),
+            realtime: Notifier::new(16),
+            rate_limit: RateLimitState::new(base.config.rate_limit),
+            fetcher: Arc::clone(&base.fetcher),
+            ai: base.ai.clone(),
+            voice: base.voice.clone(),
+            tts: base.tts.clone(),
+            billing: base.billing.clone(),
+            sealer: Some(sealer),
         })
     }
 
@@ -624,6 +673,7 @@ mod tests {
             voice: None,
             tts: None,
             billing: None,
+            sealer: None,
         });
         let mut app = router(state);
         let body = format!("{{\"url\":\"https://example.com/{}\"}}", "a".repeat(200));
@@ -734,6 +784,7 @@ mod tests {
             voice: Some(voice),
             tts: None,
             billing: None,
+            sealer: None,
         });
         let mut app = router(state);
         let request = bearer(post_json("/api/voice/live-token", "{\"locale\":\"ca\"}")?);
@@ -878,6 +929,7 @@ mod tests {
             voice: None,
             tts: Some(tts),
             billing: None,
+            sealer: None,
         });
         let mut app = router(state);
         let request = bearer(post_json(
@@ -987,6 +1039,58 @@ mod tests {
             .body(Body::from(progress_body))?;
         let response = send(&mut app, request).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn verified_cook_without_a_sealer_keeps_the_unsealed_path() -> Result<(), Box<dyn Error>>
+    {
+        let mut app = router(test_state(
+            Some(verifier(false)),
+            50,
+            permissive_rate_limit(),
+        )?);
+        let request = bearer(post_json(
+            "/api/verified-cooks",
+            &format!(
+                "{{\"recipe_id\":\"{LIST_ID}\",\"cook_session_id\":\"{LIST_ID}\",\
+                  \"rating_centi\":450}}"
+            ),
+        )?);
+        let response = send(&mut app, request).await;
+        // No sealer configured: the endpoint records the row, and the
+        // unreachable database is the only blocker (the documented
+        // degradation).
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_string(response)
+            .await?
+            .contains("DATABASE_UNAVAILABLE"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_configured_sealer_is_never_reached_without_the_stored_facts(
+    ) -> Result<(), Box<dyn Error>> {
+        let base = test_state(Some(verifier(false)), 50, permissive_rate_limit())?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut app = router(with_sealer(
+            &base,
+            Arc::new(CountingSealer {
+                calls: Arc::clone(&calls),
+            }),
+        ));
+        let request = bearer(post_json(
+            "/api/verified-cooks",
+            &format!(
+                "{{\"recipe_id\":\"{LIST_ID}\",\"cook_session_id\":\"{LIST_ID}\",\
+                  \"rating_centi\":450}}"
+            ),
+        )?);
+        let response = send(&mut app, request).await;
+        // issue() reads and validates the stored rows before sealing; with
+        // the database unreachable nothing is sealed.
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         Ok(())
     }
 

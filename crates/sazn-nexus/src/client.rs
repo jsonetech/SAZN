@@ -48,9 +48,9 @@ pub struct ReceiptAck {
 
 /// A receipt sealed by the sidecar for a typed payload.
 ///
-/// Binary fields travel as integer arrays, the same convention as the safety
-/// attestation: no floats, no base64.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The sidecar sends camelCase keys with hex strings; they are decoded into
+/// this typed shape here, so callers handle bytes and never parse hex.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedReceipt {
     /// Identifier of the appended receipt.
     pub receipt_id: [u8; 32],
@@ -62,6 +62,15 @@ pub struct SealedReceipt {
     pub signature: Vec<u8>,
     /// Hash of the previous receipt in the chain.
     pub prev_hash: [u8; 32],
+}
+
+impl SealedReceipt {
+    /// Full lowercase hex of [`Self::receipt_id`]: the id as the sidecar and
+    /// the API return it.
+    #[must_use]
+    pub fn receipt_id_hex(&self) -> String {
+        nexus_acp::encode_hex(&self.receipt_id)
+    }
 }
 
 /// Structured error envelope returned by the sidecar on 4xx.
@@ -239,13 +248,53 @@ fn validate_ack(ack: &ReceiptAck) -> Result<(), NexusError> {
     Ok(())
 }
 
+/// The sealed response exactly as `NexusZT` sends it: camelCase keys with hex
+/// strings, plus fields this client does not need (`kid`, `kind`, `proves`).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedReceiptWire {
+    /// Hex of the appended receipt's hash.
+    receipt_id: String,
+    /// Leaf position in the receipt log.
+    leaf_index: u64,
+    /// Tree size at append time.
+    tree_size: u64,
+    /// Hex Ed25519 signature of the log.
+    signature: String,
+    /// Hex of the previous receipt's hash.
+    prev_hash: String,
+}
+
+impl SealedReceiptWire {
+    /// Decodes the hex fields into the typed receipt.
+    fn into_sealed(self) -> Result<SealedReceipt, NexusError> {
+        Ok(SealedReceipt {
+            receipt_id: decode_hex_field::<HASH_LEN>(&self.receipt_id, "receipt_id")?,
+            leaf_index: self.leaf_index,
+            tree_size: self.tree_size,
+            signature: nexus_acp::decode_hex(&self.signature)
+                .map_err(|error| NexusError::MalformedResponse(format!("signature: {error}")))?,
+            prev_hash: decode_hex_field::<HASH_LEN>(&self.prev_hash, "prev_hash")?,
+        })
+    }
+}
+
+/// Decodes one hex field into exactly `N` bytes.
+fn decode_hex_field<const N: usize>(value: &str, field: &str) -> Result<[u8; N], NexusError> {
+    let bytes = nexus_acp::decode_hex(value)
+        .map_err(|error| NexusError::MalformedResponse(format!("{field}: {error}")))?;
+    <[u8; N]>::try_from(bytes.as_slice())
+        .map_err(|_| NexusError::MalformedResponse(format!("{field} is not {N} bytes of hex")))
+}
+
 /// Maps the sidecar's HTTP outcome of a typed submission to the client
 /// contract.
 fn parse_sealed_response(status: u16, body: &[u8]) -> Result<SealedReceipt, NexusError> {
     match status {
         200..=299 => {
-            let sealed: SealedReceipt = serde_json::from_slice(body)
+            let wire: SealedReceiptWire = serde_json::from_slice(body)
                 .map_err(|error| NexusError::MalformedResponse(error.to_string()))?;
+            let sealed = wire.into_sealed()?;
             validate_sealed_receipt(&sealed)?;
             Ok(sealed)
         }
@@ -293,7 +342,7 @@ mod tests {
     use sazn_receipt::kinds::ReceiptKind;
     use serde_json::{json, Value};
 
-    use super::{NexusClient, ReceiptAck, SealedReceipt};
+    use super::{NexusClient, ReceiptAck};
     use crate::error::NexusError;
     use crate::transport::{HttpRequest, HttpResponse, Transport, TransportError, TransportFuture};
 
@@ -527,17 +576,20 @@ mod tests {
         ));
     }
 
-    /// A sealed receipt that satisfies every contract validation.
+    /// A sealed response in the exact shape `NexusZT` sends: camelCase keys,
+    /// hex strings and extra fields the client ignores.
     fn sealed_json() -> String {
-        let sealed = SealedReceipt {
-            receipt_id: [7; 32],
-            leaf_index: 3,
-            tree_size: 4,
-            signature: vec![9; 64],
-            prev_hash: [8; 32],
-        };
-        serde_json::to_string(&sealed)
-            .unwrap_or_else(|error| unreachable!("sealed receipt must serialize: {error}"))
+        json!({
+            "receiptId": "07".repeat(32),
+            "leafIndex": 3,
+            "treeSize": 4,
+            "signature": "09".repeat(64),
+            "prevHash": "08".repeat(32),
+            "kid": "test-kid",
+            "kind": 1,
+            "proves": "authorship, date and position in the log, not the truth of the attested fact",
+        })
+        .to_string()
     }
 
     #[tokio::test]
@@ -632,55 +684,56 @@ mod tests {
 
     #[tokio::test]
     async fn post_receipt_checks_the_sealed_shape() {
-        // A signature that is not 64 bytes cannot be a real append.
-        let bad_signature = json!({
-            "receipt_id": vec![7; 32],
-            "leaf_index": 0,
-            "tree_size": 1,
-            "signature": [],
-            "prev_hash": vec![8; 32],
-        })
-        .to_string();
-        let client = NexusClient::new(FakeTransport::responding(200, &bad_signature));
-        assert!(matches!(
-            client
-                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
-                .await,
-            Err(NexusError::MalformedResponse(_))
-        ));
+        // One field mutated at a time; every other field stays valid.
+        let cases = [
+            // A signature that is not hex cannot be a real append.
+            json!({"signature": "zz"}),
+            // A signature that is not 64 bytes cannot be either.
+            json!({"signature": "aa"}),
+            // A leaf outside the tree cannot describe a position.
+            json!({"leafIndex": 4, "treeSize": 4}),
+            // An all-zero id is the fixed-size analogue of an empty one.
+            json!({"receiptId": "00".repeat(32)}),
+            // An id that is not 32 bytes is not a receipt hash.
+            json!({"receiptId": "aa"}),
+            // Neither is a previous hash of the wrong length.
+            json!({"prevHash": "bb"}),
+        ];
+        for case in cases {
+            let mut body: Value = serde_json::from_str(&sealed_json())
+                .unwrap_or_else(|error| unreachable!("fixture is JSON: {error}"));
+            let Some(fields) = body.as_object_mut() else {
+                unreachable!("fixture is an object");
+            };
+            for (key, value) in match case.as_object() {
+                Some(entries) => entries.clone(),
+                None => unreachable!("case is an object"),
+            } {
+                fields.insert(key, value);
+            }
+            let client = NexusClient::new(FakeTransport::responding(200, &body.to_string()));
+            assert!(
+                matches!(
+                    client
+                        .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+                        .await,
+                    Err(NexusError::MalformedResponse(_))
+                ),
+                "{case}"
+            );
+        }
+    }
 
-        // A leaf outside the tree cannot describe a position.
-        let outside = json!({
-            "receipt_id": vec![7; 32],
-            "leaf_index": 4,
-            "tree_size": 4,
-            "signature": vec![9; 64],
-            "prev_hash": vec![8; 32],
-        })
-        .to_string();
-        let client = NexusClient::new(FakeTransport::responding(200, &outside));
-        assert!(matches!(
-            client
-                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
-                .await,
-            Err(NexusError::MalformedResponse(_))
-        ));
-
-        // An all-zero id is the fixed-size analogue of an empty one.
-        let zero_id = json!({
-            "receipt_id": vec![0; 32],
-            "leaf_index": 0,
-            "tree_size": 1,
-            "signature": vec![9; 64],
-            "prev_hash": vec![8; 32],
-        })
-        .to_string();
-        let client = NexusClient::new(FakeTransport::responding(200, &zero_id));
-        assert!(matches!(
-            client
-                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
-                .await,
-            Err(NexusError::MalformedResponse(_))
-        ));
+    #[tokio::test]
+    async fn post_receipt_decodes_the_sidecar_hex_response() {
+        let client = NexusClient::new(FakeTransport::responding(200, &sealed_json()));
+        let sealed = client
+            .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+            .await
+            .unwrap_or_else(|error| unreachable!("must succeed: {error}"));
+        assert_eq!(sealed.receipt_id, [7; 32]);
+        assert_eq!(sealed.prev_hash, [8; 32]);
+        assert_eq!(sealed.signature, vec![9; 64]);
+        assert_eq!(sealed.receipt_id_hex(), "07".repeat(32));
     }
 }

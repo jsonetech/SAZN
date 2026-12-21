@@ -13,6 +13,7 @@ use crate::policy::PolicyEngine;
 use crate::realtime::Notifier;
 use crate::ssrf::{HickoryHostResolver, ReqwestTransport, SafeFetcher};
 use crate::tts::TtsService;
+use crate::verified_cook_receipt::ReceiptSealer;
 use crate::voice::VoiceService;
 
 /// Concrete SSRF-guarded fetcher used by the router.
@@ -47,6 +48,10 @@ pub struct AppState {
     /// Stripe billing. `None` when Stripe is not configured: checkout,
     /// portal and webhooks then answer `503` and plans stay as they are.
     pub billing: Option<Arc<BillingService>>,
+    /// Verified Cook receipt sealing through `NexusZT`. `None` when
+    /// `SAZN_NEXUS_TOKEN` is not configured: the cook is recorded without a
+    /// sealed receipt (see [`crate::verified_cook_receipt`]).
+    pub sealer: Option<Arc<dyn ReceiptSealer>>,
 }
 
 #[cfg(test)]
