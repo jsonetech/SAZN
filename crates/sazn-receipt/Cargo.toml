@@ -10,6 +10,11 @@ description = "SAZN receipt types and verification, shared with NexusZT via nexu
 
 [dependencies]
 nexus-acp = { workspace = true }
+# Reused integer vocabulary (CentiStars, MicroUsd, ConfidenceBp) instead of a
+# second set of identical newtypes. `sazn-core` is on the receipt allowlist of
+# the architecture gate (xtask arch rule 6), is no_std, and does not depend on
+# this crate, so the offline WASM verifier stays compilable.
+sazn-core = { path = "../sazn-core", version = "0.1" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

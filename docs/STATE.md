@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: revisión externa 4 aplicada (identidad de miembro en veredictos) en `feat/member-identity-verdicts` | Última verificación: 2026-12-21
+- Fase actual: spec SAZN×NexusZT slice 2 (kinds y payloads de recibo) en `feat/receipt-kinds-payloads` | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -26,15 +26,16 @@
   - Revisión externa 2 (2026-12-21): sesión de cocina persistida en el servidor (`0005_cook_sessions.sql`; endpoints OIDC de progreso/feedback/cierre en `sazn-server::cook_sessions`; `POST /api/verified-cooks` deriva `completed`/`feedback_present` de la sesión persistida, anti-replay por `cook_session_id`; `sazn-web` con `RemoteCookStore` + `CookSync` no bloqueante); 16/16 tests DB contra Postgres local (ADR-0018)
   - Revisión externa 3 (2026-12-21): hogares y miembros como hecho del servidor (`0006_households_members.sql`; `sazn-server::households` con endpoints OIDC de creación/listado/alta/baja; `POST /api/verified-cooks` exige membresía real del hogar de la receta además del check all-SAFE; `household_ref` con sal por usuario; export GDPR de hogares y borrado que no bloquea; ADR-0019); suite Postgres 22/22
   - Revisión externa 4 (2026-12-21): identidad de miembro en los veredictos - `member_ref` = SHA-256(dominio ‖ household_id ‖ uid) en `sazn_proto::MemberVerdict`; el gate compara el multiconjunto de identidades con `household_members` (altas/bajas/swap/duplicados rechazan) y exige evaluación no anterior al alta más reciente; 630 tests del workspace con Postgres (ADR-0020)
+  - Spec SAZN×NexusZT slice 2 (2026-12-21): `sazn-receipt` con registro cerrado de 9 kinds (`ReceiptKind`: códigos estables, `from_code` fail-closed, `proves()`) y 7 payloads de atestación (Verified Cook nombra la sesión persistida, nunca un bool de completed; `OpaqueId` en vez de `uuid` por allowlist del crate; numéricos reexportados de `sazn-core::num`); `SAFETY_EVALUATION_KIND` derivado del registro (ADR-0023)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de `feat/member-identity-verdicts`; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de `feat/receipt-kinds-payloads`; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0020
+  - ADR-0001 … ADR-0023
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
