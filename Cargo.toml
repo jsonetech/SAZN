@@ -17,6 +17,14 @@ members = [
     "crates/sazn-web",        # Leptos SSR + hydrate
     "crates/sazn-nexus",      # cliente HTTP del trust layer
     "crates/sazn-mcp",        # MCP server over stdio: public tools only, no secrets
+    "crates/corpus-extract",  # F5: 02_parsed -> recipes_norm + safety_facts (sazn-core bridge)
+    "crates/corpus-dedupe",   # F6: MinHash/LSH + SimHash + union-find
+    "crates/corpus-chunk",    # F7: RAG chunking with hard-filter metadata
+    "crates/corpus-vector",   # F7/F8: embeddings + PostgreSQL hybrid retrieval (RRF)
+    "crates/corpus-attest",   # F8: canonical payloads + NexusZT staging/sealing
+    "crates/corpus-gapscan",  # F9: coverage gaps -> prioritized frontier
+    "crates/demo-runner",     # F0-F4/F8 orchestration, KPIs, executive report
+    "crates/sazn-rag-eval",   # F8/F9: golden sets + RAG metrics
     "xtask",                  # gates de arquitectura
 ]
 
@@ -61,6 +69,11 @@ hmac             = { version = "0.13", default-features = false }
 # --- Tooling interno (xtask) ---
 anyhow           = { version = "1" }
 cargo_metadata   = { version = "0.23" }
+
+# --- Corpus pipeline CLIs (corpus-* / demo-runner / sazn-rag-eval) ---
+# Argument parsing for the F0-F9 command surface. Verified on crates.io as
+# 4.x (MIT OR Apache-2.0); the workspace pins it like every other version.
+clap             = { version = "4", features = ["derive", "env"] }
 
 # --- Tipos compartidos con NexusZT ---
 # ADR-0006 (resuelto): pin de git al workspace NexusZT (rev verificado al compilar)

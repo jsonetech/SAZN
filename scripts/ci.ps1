@@ -2,7 +2,7 @@
 # Usage: pwsh -File scripts/ci.ps1
 $ErrorActionPreference = "Stop"
 
-cargo fmt -p sazn-core -p sazn-kkg -p sazn-safety -p sazn-proto -p sazn-receipt -p sazn-server -p sazn-client -p sazn-web -p sazn-nexus -p sazn-mcp -p xtask -- --check
+cargo fmt -p sazn-core -p sazn-kkg -p sazn-safety -p sazn-proto -p sazn-receipt -p sazn-server -p sazn-client -p sazn-web -p sazn-nexus -p sazn-mcp -p corpus-extract -p corpus-dedupe -p corpus-chunk -p corpus-vector -p corpus-attest -p corpus-gapscan -p demo-runner -p sazn-rag-eval -p xtask -- --check
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -1,0 +1,32 @@
+[package]
+name = "demo-runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN corpus phase orchestrator: F0-F4, F5-F8 runner, KPIs, manifests and executive report."
+
+[[bin]]
+name = "demo-runner"
+path = "src/main.rs"
+
+[dependencies]
+corpus-extract = { path = "../corpus-extract", version = "0.1" }
+corpus-dedupe = { path = "../corpus-dedupe", version = "0.1" }
+corpus-chunk = { path = "../corpus-chunk", version = "0.1" }
+corpus-vector = { path = "../corpus-vector", version = "0.1" }
+corpus-attest = { path = "../corpus-attest", version = "0.1" }
+corpus-gapscan = { path = "../corpus-gapscan", version = "0.1" }
+sazn-rag-eval = { path = "../sazn-rag-eval", version = "0.1" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+
+[lints]
+workspace = true

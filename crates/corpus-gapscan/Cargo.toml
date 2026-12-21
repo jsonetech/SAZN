@@ -1,0 +1,24 @@
+[package]
+name = "corpus-gapscan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN corpus F9: country coverage gaps turned into a prioritized discovery frontier."
+
+[[bin]]
+name = "corpus-gapscan"
+path = "src/main.rs"
+
+[dependencies]
+corpus-extract = { path = "../corpus-extract", version = "0.1" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+
+[lints]
+workspace = true

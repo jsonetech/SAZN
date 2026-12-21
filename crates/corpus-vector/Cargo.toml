@@ -1,0 +1,35 @@
+[package]
+name = "corpus-vector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN corpus F7/F8: embeddings and PostgreSQL hybrid retrieval (BM25-like + dense + RRF)."
+
+[[bin]]
+name = "corpus-vector"
+path = "src/main.rs"
+
+[dependencies]
+corpus-extract = { path = "../corpus-extract", version = "0.1" }
+corpus-chunk = { path = "../corpus-chunk", version = "0.1" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+clap = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Integration tests are separate crates: they need every crate they name.
+corpus-extract = { path = "../corpus-extract", version = "0.1" }
+corpus-chunk = { path = "../corpus-chunk", version = "0.1" }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }

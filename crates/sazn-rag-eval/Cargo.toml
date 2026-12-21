@@ -1,0 +1,26 @@
+[package]
+name = "sazn-rag-eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "SAZN corpus RAG evaluation: golden sets, BM25 baseline, recall/MRR/NDCG and country-precision metrics."
+
+[dependencies]
+corpus-extract = { path = "../corpus-extract", version = "0.1" }
+corpus-vector = { path = "../corpus-vector", version = "0.1" }
+corpus-gapscan = { path = "../corpus-gapscan", version = "0.1" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+
+[[bin]]
+name = "sazn-rag-eval"
+path = "src/main.rs"
+
+[lints]
+workspace = true
