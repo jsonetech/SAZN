@@ -144,7 +144,7 @@ pub struct AddMemberRequest {
 ///
 /// The identifier is always bound as a SQL parameter; the bounds only keep
 /// one request from carrying an unbounded or empty value.
-fn normalize_uid(raw: &str) -> Result<String, AppError> {
+pub(crate) fn normalize_uid(raw: &str) -> Result<String, AppError> {
     let uid = raw.trim();
     if uid.is_empty() {
         return Err(AppError::BadRequest {

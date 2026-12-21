@@ -54,6 +54,11 @@ pub struct DataExport {
     pub account: AccountProfile,
     /// Household membership of the account, with the members it owns.
     pub households: Vec<HouseholdRecord>,
+    /// Constraints the account declared for itself (allergies, diets, ...).
+    ///
+    /// Only the caller's own rows: another member's constraints are their
+    /// health data (PRIVACY.md), not this account's export.
+    pub member_constraints: Vec<MemberConstraintRecord>,
     /// Every recipe owned by the account, including soft-deleted ones.
     pub recipes: Vec<RecipeRecord>,
     /// Cooks the account made or that happened on its recipes.
@@ -113,6 +118,25 @@ pub struct HouseholdMemberRecord {
     pub role: String,
     /// When the account joined, seconds since the Unix epoch.
     pub joined_at_epoch_s: i64,
+}
+
+/// One constraint the account declared for itself.
+///
+/// Health data (special category, PRIVACY.md): exported to its owner only.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberConstraintRecord {
+    /// Row UUID.
+    pub id: String,
+    /// Household the member belongs to.
+    pub household_id: String,
+    /// HCS severity code (`preference` .. `medical`).
+    pub severity: String,
+    /// Allergen code, when one is named.
+    pub allergen: Option<String>,
+    /// When it was declared, seconds since the Unix epoch.
+    pub created_at_epoch_s: i64,
+    /// When it last changed, seconds since the Unix epoch.
+    pub modified_at_epoch_s: i64,
 }
 
 /// One recipe owned by the account.
@@ -337,6 +361,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
     };
     let recipes = load_recipes(pool, uid).await?;
     let households = load_households(pool, uid).await?;
+    let member_constraints = load_member_constraints(pool, uid).await?;
     let verified_cooks = load_verified_cooks(pool, uid).await?;
     let cook_sessions = load_cook_sessions(pool, uid).await?;
     let shopping_items = load_shopping_items(pool, uid).await?;
@@ -348,6 +373,7 @@ pub async fn export(pool: &PgPool, uid: &str) -> Result<DataExport, AppError> {
         generated_at_epoch_s: Utc::now().timestamp(),
         account,
         households,
+        member_constraints,
         recipes,
         verified_cooks,
         cook_sessions,
@@ -454,6 +480,38 @@ async fn load_household_members(
         });
     }
     Ok(members)
+}
+
+/// Every constraint the account declared for itself, oldest first.
+///
+/// Scoped to `member_uid = uid`: the constraints of other household members
+/// are their health data and never enter this account's export, even when
+/// the account owns the household and can administer them through the API.
+async fn load_member_constraints(
+    pool: &PgPool,
+    uid: &str,
+) -> Result<Vec<MemberConstraintRecord>, AppError> {
+    let rows = sqlx::query(
+        "SELECT id::text AS id, household_id::text AS household_id, kind, allergen, \
+         EXTRACT(EPOCH FROM created_at)::bigint AS created_at_epoch_s, \
+         EXTRACT(EPOCH FROM modified_at)::bigint AS modified_at_epoch_s \
+         FROM member_constraints WHERE member_uid = $1 ORDER BY created_at, id",
+    )
+    .bind(uid)
+    .fetch_all(pool)
+    .await?;
+    let mut constraints = Vec::with_capacity(rows.len());
+    for row in rows {
+        constraints.push(MemberConstraintRecord {
+            id: row.try_get("id")?,
+            household_id: row.try_get("household_id")?,
+            severity: row.try_get("kind")?,
+            allergen: row.try_get("allergen")?,
+            created_at_epoch_s: row.try_get("created_at_epoch_s")?,
+            modified_at_epoch_s: row.try_get("modified_at_epoch_s")?,
+        });
+    }
+    Ok(constraints)
 }
 
 /// Every verified cook the account made (`uid`) or that happened on one of its
@@ -795,6 +853,7 @@ mod tests {
             },
             recipes: Vec::new(),
             households: Vec::new(),
+            member_constraints: Vec::new(),
             verified_cooks: Vec::new(),
             cook_sessions: vec![super::CookSessionRecord {
                 id: "session-1".to_owned(),

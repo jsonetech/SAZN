@@ -31,14 +31,20 @@
 //!   `household_members` row. The exact set comparison already catches every
 //!   add/remove/swap; the timestamp also catches a member who left and
 //!   rejoined (same set, new row).
+//! - the evaluation saw the current member constraints: `member_constraints`
+//!   (migration 0007) stores every allergy, intolerance or diet of a member,
+//!   and `recipes.constraints_snapshot_at` records the newest modification the
+//!   evaluation read. A constraint changed after it refuses the cook
+//!   (`409 COOK_NOT_VERIFIED`); see [`crate::constraints`] for the comparison.
 //!
 //! What it still cannot check, and why (documented, never silently trusted):
 //!
-//! - that a member's *constraints* (allergies, diets) did not change after the
-//!   evaluation: no constraint data is persisted anywhere yet, so there is
-//!   nothing to compare against. When member constraints get storage, their
-//!   modification instant must join the same staleness comparison (or a
-//!   household revision stored with the evaluation).
+//! - that the stored evaluation itself was computed with the constraints now
+//!   on record: the snapshot proves *when* it read them, and the engine that
+//!   would consume them is not wired to the evaluate endpoint yet. Until it
+//!   is, a re-evaluation after a constraint change is required but its
+//!   verdict still ignores the stored constraints - the gap is the engine
+//!   wiring, not this gate.
 //!
 //! The account link is what the server does own: a cook always belongs to the
 //! authenticated caller, and the review gate only trusts rows of the caller.
@@ -52,6 +58,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use chrono::{DateTime, Utc};
 use sazn_core::num::CentiStars;
 use sazn_proto::ReviewEligibility;
 use serde::{Deserialize, Serialize};
@@ -60,6 +67,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
+use crate::constraints::constraints_gate_passes;
 use crate::error::AppError;
 use crate::households::member_ref;
 use crate::state::AppState;
@@ -268,19 +276,23 @@ pub async fn record(
 ///
 /// The recipe is addressable by any member of its household; membership here
 /// is the access check, so a non-member gets the same `404` as a missing
-/// recipe. One statement reads the recipe, its household members and the
-/// newest membership instant from a single snapshot, so the evaluation is
-/// compared against one consistent household state.
+/// recipe. One statement reads the recipe, its household members, the newest
+/// membership instant and the newest constraint instant from a single
+/// snapshot, so the evaluation is compared against one consistent household
+/// state.
 ///
 /// # Errors
 ///
 /// [`AppError::NotFound`] when the recipe is missing or the caller is not a
 /// member, [`AppError::Forbidden`] for a missing household or a stored
 /// evaluation that is absent or not all-`SAFE`, and [`AppError::Conflict`]
-/// when the evaluation does not describe the current household or predates it.
+/// when the evaluation does not describe the current household, predates it,
+/// or predates a member constraint change.
 async fn verified_household(pool: &PgPool, uid: &str, recipe_id: Uuid) -> Result<Uuid, AppError> {
     let row = sqlx::query(
-        "SELECT r.household_id, r.safety_evaluation, \
+        "SELECT r.household_id, r.safety_evaluation, r.constraints_snapshot_at, \
+           (SELECT MAX(mc.modified_at) FROM member_constraints mc \
+             WHERE mc.household_id = r.household_id) AS constraints_modified_at, \
            ARRAY(SELECT m.uid FROM household_members m \
                   WHERE m.household_id = r.household_id ORDER BY m.uid) AS member_uids, \
            COALESCE((SELECT MAX(EXTRACT(EPOCH FROM m.created_at)::bigint) \
@@ -308,8 +320,16 @@ async fn verified_household(pool: &PgPool, uid: &str, recipe_id: Uuid) -> Result
         .map(|member| member_ref(household_id, member))
         .collect();
     let latest_join_epoch_s: i64 = row.try_get("latest_join_epoch_s")?;
+    let constraints_snapshot_at: Option<DateTime<Utc>> = row.try_get("constraints_snapshot_at")?;
+    let constraints_modified_at: Option<DateTime<Utc>> = row.try_get("constraints_modified_at")?;
     let evaluation: Option<serde_json::Value> = row.try_get("safety_evaluation")?;
-    match evaluation_gate(evaluation.as_ref(), &member_refs, latest_join_epoch_s) {
+    match evaluation_gate(
+        evaluation.as_ref(),
+        &member_refs,
+        latest_join_epoch_s,
+        constraints_snapshot_at,
+        constraints_modified_at,
+    ) {
         EvaluationGate::Verified => Ok(household_id),
         EvaluationGate::NotSafe => Err(AppError::Forbidden {
             code: SAFETY_NOT_VERIFIED,
@@ -318,8 +338,8 @@ async fn verified_household(pool: &PgPool, uid: &str, recipe_id: Uuid) -> Result
         EvaluationGate::NeedsReevaluation => Err(AppError::Conflict {
             code: COOK_NOT_VERIFIED,
             detail: "the stored evaluation does not describe the current household \
-                     members or predates a household change: re-evaluate before \
-                     attesting the cook"
+                     members, predates a household change or predates a member \
+                     constraint change: re-evaluate before attesting the cook"
                 .to_owned(),
         }),
     }
@@ -382,7 +402,7 @@ enum EvaluationGate {
 }
 
 /// Whether a stored evaluation is all-`SAFE` for exactly the current members
-/// and newer than their newest membership row.
+/// and newer than their newest membership row and constraint change.
 ///
 /// The identity comparison is exact, not cardinality: every verdict must
 /// carry a member reference and the multiset of references must equal
@@ -393,11 +413,18 @@ enum EvaluationGate {
 /// left and rejoined). Timestamps have second granularity, so an evaluation and
 /// a membership row in the same second are treated as ordered (the evaluation
 /// is accepted); a same-second remove-and-rejoin keeps the same member set and
-/// the same (unstored) constraints, so it changes nothing the evaluation saw.
+/// the same constraints, so it changes nothing the evaluation saw.
+///
+/// `constraints_snapshot_at` is the newest constraint modification the
+/// evaluation read, and `constraints_modified_at` the current one; the
+/// comparison is [`constraints_gate_passes`], at full timestamp precision (a
+/// change in the same second still refuses).
 fn evaluation_gate(
     evaluation: Option<&serde_json::Value>,
     member_refs: &[[u8; 32]],
     latest_join_epoch_s: i64,
+    constraints_snapshot_at: Option<DateTime<Utc>>,
+    constraints_modified_at: Option<DateTime<Utc>>,
 ) -> EvaluationGate {
     if member_refs.is_empty() {
         return EvaluationGate::NotSafe;
@@ -412,6 +439,9 @@ fn evaluation_gate(
         return EvaluationGate::NotSafe;
     }
     if evaluation.evaluated_at_epoch_s < latest_join_epoch_s {
+        return EvaluationGate::NeedsReevaluation;
+    }
+    if !constraints_gate_passes(constraints_snapshot_at, constraints_modified_at) {
         return EvaluationGate::NeedsReevaluation;
     }
     let mut evaluated: Vec<[u8; 32]> = Vec::with_capacity(evaluation.by_member.len());
@@ -444,6 +474,7 @@ fn household_ref(household_id: Uuid, uid: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, Utc};
     use sazn_core::num::ConfidenceBp;
     use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
     use uuid::Uuid;
@@ -494,9 +525,31 @@ mod tests {
         serde_json::to_value(evaluation).ok()
     }
 
-    /// The gate of `evaluation` against `refs` whose newest row is `AT`.
+    /// The gate of `evaluation` against `refs` whose newest row is `AT` and
+    /// whose constraints are as given.
+    fn gate_with(
+        evaluation: &SafetyEvaluation,
+        refs: &[[u8; 32]],
+        constraints_snapshot_at: Option<DateTime<Utc>>,
+        constraints_modified_at: Option<DateTime<Utc>>,
+    ) -> EvaluationGate {
+        evaluation_gate(
+            stored(evaluation).as_ref(),
+            refs,
+            AT,
+            constraints_snapshot_at,
+            constraints_modified_at,
+        )
+    }
+
+    /// The gate of `evaluation` against `refs` with no stored constraints.
     fn gate(evaluation: &SafetyEvaluation, refs: &[[u8; 32]]) -> EvaluationGate {
-        evaluation_gate(stored(evaluation).as_ref(), refs, AT)
+        gate_with(evaluation, refs, None, None)
+    }
+
+    /// One instant, with optional nanoseconds.
+    fn at(seconds: i64, nanos: u32) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(seconds, nanos)
     }
 
     #[test]
@@ -555,16 +608,25 @@ mod tests {
         // An empty household is not safe, and absent or unreadable data fails
         // closed too.
         assert_eq!(
-            evaluation_gate(stored(&evaluation(&[], AT)).as_ref(), &[], AT),
-            EvaluationGate::NotSafe
-        );
-        assert_eq!(evaluation_gate(None, &current, AT), EvaluationGate::NotSafe);
-        assert_eq!(
-            evaluation_gate(Some(&serde_json::json!({"members": []})), &current, AT),
+            evaluation_gate(stored(&evaluation(&[], AT)).as_ref(), &[], AT, None, None),
             EvaluationGate::NotSafe
         );
         assert_eq!(
-            evaluation_gate(Some(&serde_json::json!("safe")), &current, AT),
+            evaluation_gate(None, &current, AT, None, None),
+            EvaluationGate::NotSafe
+        );
+        assert_eq!(
+            evaluation_gate(
+                Some(&serde_json::json!({"members": []})),
+                &current,
+                AT,
+                None,
+                None
+            ),
+            EvaluationGate::NotSafe
+        );
+        assert_eq!(
+            evaluation_gate(Some(&serde_json::json!("safe")), &current, AT, None, None),
             EvaluationGate::NotSafe
         );
     }
@@ -575,12 +637,50 @@ mod tests {
         // The member row is one second newer than the evaluation: the stored
         // verdict may describe an older membership, so re-evaluate.
         assert_eq!(
-            evaluation_gate(stored(&all_safe(&current)).as_ref(), &current, AT + 1),
+            evaluation_gate(
+                stored(&all_safe(&current)).as_ref(),
+                &current,
+                AT + 1,
+                None,
+                None
+            ),
             EvaluationGate::NeedsReevaluation
         );
         // Same second: treated as ordered (second granularity).
         assert_eq!(
             gate(&all_safe(&current), &current),
+            EvaluationGate::Verified
+        );
+    }
+
+    #[test]
+    fn constraint_changes_after_the_evaluation_refuse() {
+        let current = [ANA];
+        let verdict = all_safe(&current);
+        // No constraint anywhere: nothing the evaluation could have missed.
+        assert_eq!(
+            gate_with(&verdict, &current, None, None),
+            EvaluationGate::Verified
+        );
+        // A constraint exists but the evaluation has no snapshot: stale.
+        assert_eq!(
+            gate_with(&verdict, &current, None, at(AT, 0)),
+            EvaluationGate::NeedsReevaluation
+        );
+        // A change after the evaluation refuses, at sub-second precision too.
+        assert_eq!(
+            gate_with(&verdict, &current, at(AT, 0), at(AT, 1)),
+            EvaluationGate::NeedsReevaluation
+        );
+        // The evaluation read the newest change: verified.
+        assert_eq!(
+            gate_with(&verdict, &current, at(AT, 0), at(AT, 0)),
+            EvaluationGate::Verified
+        );
+        // A newer evaluation is still valid (deleting constraints only
+        // relaxes what it checked).
+        assert_eq!(
+            gate_with(&verdict, &current, at(AT + 1, 0), at(AT, 0)),
             EvaluationGate::Verified
         );
     }
