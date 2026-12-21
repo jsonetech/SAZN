@@ -561,6 +561,15 @@ mod tests {
                 )],
             },
             Case {
+                // Exactly MAX_PLAUSIBLE_MILLI is still plausible: the range
+                // check is exclusive at the top (mutation-testing boundary).
+                label: "quantity exactly at the plausible maximum is accepted",
+                ingredients: vec![measured("arroz", 100_000, 1, None)],
+                steps: vec![],
+                declared_total_time_s: None,
+                expected: vec![],
+            },
+            Case {
                 label: "count and mass are incompatible",
                 ingredients: vec![
                     measured("arroz", 2, 1, Some(Unit::PIECE)),
@@ -631,6 +640,47 @@ mod tests {
                 declared_total_time_s: None,
                 expected: vec![finding(
                     SanityCode::QuantityOutOfRange,
+                    SanitySeverity::Warn,
+                    FieldPath::Step(0),
+                )],
+            },
+            Case {
+                // A fridge-cold temperature is inside the plausible range:
+                // the lower bound is -50 °C, not +50 °C (mutation-testing
+                // boundary on the range literal).
+                label: "cold but plausible temperature",
+                ingredients: vec![],
+                steps: vec![step("hornear a 4 °C")],
+                declared_total_time_s: None,
+                expected: vec![],
+            },
+            Case {
+                // Exactly one day is the plausible maximum of a single step:
+                // the check is exclusive at the top.
+                label: "step time exactly at the plausible maximum",
+                ingredients: vec![],
+                steps: vec![step("hornear 24 h")],
+                declared_total_time_s: None,
+                expected: vec![],
+            },
+            Case {
+                // Detected and declared totals that agree are coherent: the
+                // comparison is strict.
+                label: "detected total equal to the declared total",
+                ingredients: vec![],
+                steps: vec![step("hornear 30 min")],
+                declared_total_time_s: Some(1_800),
+                expected: vec![],
+            },
+            Case {
+                // A three-character ingredient name ("sal") is long enough to
+                // be matched: MIN_WORD_LEN is a strict lower bound.
+                label: "three-character ingredient is matched in a step",
+                ingredients: vec![],
+                steps: vec![step("sofreir la sal")],
+                declared_total_time_s: None,
+                expected: vec![finding(
+                    SanityCode::UnlistedIngredientInStep,
                     SanitySeverity::Warn,
                     FieldPath::Step(0),
                 )],

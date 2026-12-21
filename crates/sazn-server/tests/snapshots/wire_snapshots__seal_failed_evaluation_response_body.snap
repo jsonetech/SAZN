@@ -1,0 +1,58 @@
+---
+source: crates/sazn-server/tests/wire_snapshots.rs
+expression: "response(None, Some(\"SEAL_FAILED\"))"
+---
+{
+  "recipe_id": "00000000-0000-0000-0000-000000001234",
+  "policy": "allowed",
+  "evaluation": {
+    "by_member": [
+      {
+        "member_alias": "Ana",
+        "member_ref": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31
+        ],
+        "status": "safe",
+        "confidence_bp": 9500,
+        "reasons": []
+      }
+    ],
+    "rts": "verified",
+    "freshness": "fresh",
+    "evaluated_at_epoch_s": 1767225600,
+    "engine_version": "safety-0.1.0"
+  },
+  "knowledge_version": "kkg-1.0.0",
+  "receipt_absent_reason": "SEAL_FAILED"
+}

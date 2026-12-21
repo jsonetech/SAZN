@@ -21,6 +21,7 @@ sazn-receipt = { path = "../sazn-receipt", version = "0.1" }
 sazn-nexus = { path = "../sazn-nexus", version = "0.1" }
 axum = { workspace = true }
 chrono = { workspace = true }
+encoding_rs = { workspace = true }
 governor = { workspace = true }
 hickory-resolver = { workspace = true }
 hmac = { workspace = true }
@@ -42,6 +43,8 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+httpmock = { workspace = true }
+insta = { workspace = true }
 tokio-test = { workspace = true }
 
 [lints]

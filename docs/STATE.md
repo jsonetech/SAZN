@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: rama `feat/e2e-harness` - R36, harness E2E de navegador (ejemplo `ssr_preview` + suite Playwright/axe), verificado con `ci: OK`; pendiente de commit y entrega al momento de escribir esto | Última verificación: 2026-12-21
+- Fase actual: rama `feat/high-value-batch` - R37, tanda de mejoras de alto valor (mutantes, geiger, encoding_rs, nextest, httpmock, insta, machete), verificada con `ci: OK`; pendiente de entrega (PR a main) al momento de escribir esto | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -38,14 +38,15 @@
   - Degradación del sellado (2026-12-21): si NexusZT falla, la evaluación se persiste sin sello con `receipt_absent_reason: "SEAL_FAILED"` (200) conforme a SAFETY.md §TRUST/DESIGN; el fail-closed queda en el recibo de Verified Cook (403 ATTESTATION_NOT_POSSIBLE); suite Postgres 42/42 (ADR-0029 actualizado)
   - R35 (2026-12-21): sellado idempotente - `0009_pending_receipts.sql` (`pending_receipts`, único `NULLS NOT DISTINCT (recipe_id, constraints_snapshot_at, recipe_checksum)`); `safety_evaluation` reusa la evaluación sellada y su receipt id cuando las versiones, la evaluación normalizada (`normalized`) y el alta de membresía más reciente coinciden, upsertea la fila pendiente tras sellar (`ON CONFLICT DO UPDATE`) y la borra en la transacción que escribe el veredicto; una escritura nula (409/404) la borra, una transitoria la deja; 2 tests unitarios nuevos y 3 tests Postgres nuevos; `ci: OK` y suite Postgres 45/45 con Postgres 16.16 (ADR-0030)
   - R36 (2026-12-21): harness E2E de navegador - ejemplo `ssr_preview` en `crates/sazn-web/examples/` (servidor HTTP std-only que sirve páginas SSR reales + el CSS del repo; `?lang/?theme/?servings/?q` y los extras solo-harness `?state=`/`?eligible=0` como glue documentado) y paquete Node `e2e/` con @playwright/test 1.66.1 y @axe-core/playwright 4.14.1 fijados, `playwright.config.ts` que levanta el ejemplo como webServer y 8 specs (shell, library, detail, review, cook, plans, i18n, a11y); 14 probes de ruta correctos, `npx playwright test`: 72 tests, 69 pasados, 3 skipped (`test.fixme`: tick de timer, wake lock y reanudación offline, con motivo), 0 fallidos; 45 escaneos axe (5 rutas x 3 locales x 3 temas) con 0 serious/critical; dos defectos REALES de a11y corregidos en código de app (SafetySnapshot con `dt/dd` bajo `div[role=group]` y contraste de `--brand-text` en Cook Mode) en vez de excluirlos (ADR-0032); `ci: OK`
+  - R37 (2026-12-21): tanda de mejoras de alto valor - cargo-mutants sobre `sazn-safety` (93 mutantes: 57 muertos, 7 vivos, 29 inviables; los 7 supervivientes en umbrales de `sanity.rs`, 5 casos de frontera agregados y re-corrida acotada 46/40/1/5 con el superviviente restante EQUIVALENTE y documentado), cargo-geiger 0.14.0 (0 `unsafe` de primera parte en los 11 crates; `scripts/geiger.ps1` + `scripts/geiger-baseline.json`, fuera de `ci.ps1`), encoding_rs 0.8.44 (decodificado por charset del `Content-Type` con fallback UTF-8 y `ImportError::UndecodableBody` -> HTTP 422; 57 tests de import), nextest 0.9.154 + `nextest.toml` (752 tests; perfiles default/ci/slow; NO reemplaza el test del DoD), httpmock 0.9.0 (2 tests del camino HTTP real de degradación SEAL_FAILED en `tests/postgres.rs`; suite Postgres 47/47), insta 1.49.0 (`wire_snapshots.rs` + 4 snapshots commiteados) y cargo-machete 0.10.1 (sin deps sin uso); `ci: OK`, hydrate wasm 1,144,528 B (ADR-0033)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Entrega de `feat/e2e-harness` (PR a main); después, el lote de alto valor 1-7. Pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de interacción, decisiones de producto
+  - Entrega de `feat/high-value-batch` (PR a main); después, la estructura de licencias pendiente (BUSL-1.1 + Apache-2.0 para `sazn-receipt`/`sazn-client`/`sazn-mcp`). Pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de interacción, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0032
+  - ADR-0001 … ADR-0033
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
@@ -53,7 +54,7 @@
   - sqlx 0.9.1 exige `rust-version = 1.94.0` y el workspace declara 1.90: el bump se hizo por decisión humana aceptada, pero el `rust-version` declarado debe subirse a 1.94 (la toolchain instalada 1.100.1 compila igual) - ADR-0031
   - Actualización de dependencias (ADR-0031): `cargo deny` pasaba antes del bump de sqlx (pendiente de re-ejecución) y `multiple-versions = warn` reporta majors duplicados transitivos (`sha2` 0.10+0.11, `hmac` 0.12+0.13, `reqwest` 0.12+0.13, `tower-http` 0.6+0.7)
   - KKG: el plural catalán `ous` no resuelve (stem por debajo de `MIN_PLURAL_STEM_LEN`); evals: set dorado semilla de 12 recetas vs 200 por versión de modelo que exige EVALS.md
-  - R10: Playwright/axe ahora INSTALADOS fuera del repo y E2E estático existente (R36, ADR-0032); el E2E de interacción sigue bloqueado por el montaje hydrate. Pendientes: wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta`
+  - R10: Playwright/axe ahora INSTALADOS fuera del repo y E2E estático existente (R36, ADR-0032); `insta` integrado para los snapshots del wire en `sazn-server` (ADR-0033), las instantáneas de componentes web siguen pendientes; el E2E de interacción sigue bloqueado por el montaje hydrate. Pendientes: wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse
   - R11: IndexedDB (`rexie`) sin conectar (store detrás de `CookSessionStore`), E2E interactivo de Cook Mode (Playwright/axe, modo avión) todavía no ejecutable: falta el montaje hydrate en el harness y rexie; el harness estático (R36) cubre solo el markup SSR y marca tick de timer/wake lock/resume como `test.fixme`
   - R12: IndexedDB (`rexie`) aún sin conectar para `VerdictStore` (detrás del trait), E2E de navegador del camino offline pendiente, pubkey de producción es configuración de deploy (no vive en el repo)
   - R13: axe-core, Lighthouse y wasm-opt no instalados (LCP/INP/CLS y gate de tamaño post-wasm-opt sin verificar; pasada manual VoiceOver/NVDA pendiente)

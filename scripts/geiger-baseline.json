@@ -1,0 +1,79 @@
+{
+  "sazn-core": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-kkg": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-safety": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-receipt": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-proto": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-server": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-client": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-web": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-nexus": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "sazn-mcp": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  },
+  "xtask": {
+    "methods": 0,
+    "impls": 0,
+    "functions": 0,
+    "exprs": 0,
+    "traits": 0
+  }
+}

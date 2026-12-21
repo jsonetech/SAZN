@@ -16,8 +16,10 @@
 //!
 //! Bodies are capped at [`MAX_BODY_BYTES`] (the same 2 MiB the fetcher
 //! enforces), lists at [`MAX_INGREDIENTS`]/[`MAX_STEPS`] entries and every
-//! single field at the caps in [`text`]. The charset in `Content-Type` is
-//! ignored: bodies are decoded as UTF-8 with replacement.
+//! single field at the caps in [`text`]. Bodies are decoded with the charset
+//! declared in `Content-Type` (UTF-8 when it is absent or unknown); bytes that
+//! are not valid in that charset are rejected, never patched with replacement
+//! characters.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -29,6 +31,7 @@ pub(crate) mod text;
 #[cfg(test)]
 mod test_support;
 
+use encoding_rs::{Encoding, UTF_8};
 use sazn_core::normalize::normalize;
 use sazn_core::num::ConfidenceBp;
 use serde::Serialize;
@@ -195,6 +198,12 @@ pub enum ImportError {
         /// Safe explanation (path, status or transport summary).
         reason: String,
     },
+    /// The body is not valid text in its declared charset.
+    #[error("document is not valid `{charset}` text")]
+    UndecodableBody {
+        /// Charset the body was decoded with.
+        charset: String,
+    },
 }
 
 impl ImportError {
@@ -206,6 +215,7 @@ impl ImportError {
             Self::UnsupportedContentType(_) => "IMPORT_UNSUPPORTED_CONTENT_TYPE",
             Self::TooLarge { .. } => "IMPORT_TOO_LARGE",
             Self::RobotsDenied { .. } => "IMPORT_ROBOTS_DENIED",
+            Self::UndecodableBody { .. } => "IMPORT_UNDECODABLE_BODY",
         }
     }
 }
@@ -246,8 +256,9 @@ pub fn check_content_type(content_type: &str) -> Result<(), ImportError> {
 ///
 /// Returns [`ImportError::TooLarge`] over [`MAX_BODY_BYTES`],
 /// [`ImportError::UnsupportedContentType`] for a MIME type outside the
-/// allowlist, and [`ImportError::NoStructuredData`] when no schema.org Recipe
-/// is present.
+/// allowlist, [`ImportError::UndecodableBody`] when the body is not valid in
+/// its declared charset, and [`ImportError::NoStructuredData`] when no
+/// schema.org Recipe is present.
 pub fn parse_recipe(body: &[u8], content_type: &str) -> Result<ImportedRecipe, ImportError> {
     if body.len() > MAX_BODY_BYTES {
         return Err(ImportError::TooLarge {
@@ -256,7 +267,7 @@ pub fn parse_recipe(body: &[u8], content_type: &str) -> Result<ImportedRecipe, I
     }
     check_content_type(content_type)?;
     let mime = normalized_mime(content_type);
-    let document = String::from_utf8_lossy(body);
+    let document = decode_body(body, content_type)?;
     let mut warnings = Vec::new();
     let found = match mime.as_str() {
         "application/ld+json" | "application/json" | "text/plain" => {
@@ -285,6 +296,53 @@ fn normalized_mime(raw: &str) -> String {
     raw.split(';')
         .next()
         .map_or_else(String::new, |mime| mime.trim().to_ascii_lowercase())
+}
+
+/// The content type with its charset forced to UTF-8.
+///
+/// For text that is already decoded (a JSON string): its bytes are UTF-8 by
+/// contract, so a charset copied from the original page must never
+/// reinterpret them.
+#[must_use]
+pub fn with_utf8_charset(content_type: &str) -> String {
+    format!("{}; charset=utf-8", normalized_mime(content_type))
+}
+
+/// Charset declared in a `Content-Type` header, when it names a known one.
+///
+/// The parameter name is case-insensitive and the value may be quoted. An
+/// unknown label is `None`: a typo in the header falls back to UTF-8 instead
+/// of failing the import.
+fn charset_of(content_type: &str) -> Option<&'static Encoding> {
+    content_type
+        .split(';')
+        .skip(1)
+        .filter_map(|parameter| parameter.split_once('='))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("charset"))
+        .and_then(|(_, value)| Encoding::for_label(value.trim().trim_matches('"').as_bytes()))
+}
+
+/// Decodes a fetched body with its declared charset (UTF-8 when absent or
+/// unknown).
+///
+/// Strict on purpose: bytes that are not valid in the declared charset are
+/// rejected with [`ImportError::UndecodableBody`] instead of being patched
+/// with U+FFFD, so a mis-declared page is reported rather than silently
+/// imported with mangled ingredient names.
+fn decode_body(body: &[u8], content_type: &str) -> Result<String, ImportError> {
+    let encoding = charset_of(content_type).unwrap_or(UTF_8);
+    let decoded = encoding
+        .decode_without_bom_handling_and_without_replacement(body)
+        .ok_or_else(|| ImportError::UndecodableBody {
+            charset: encoding.name().to_owned(),
+        })?
+        .into_owned();
+    // A byte-order mark is not content: a leading U+FEFF breaks JSON-LD and
+    // carries no meaning inside the document.
+    Ok(match decoded.strip_prefix('\u{feff}') {
+        Some(stripped) => stripped.to_owned(),
+        None => decoded,
+    })
 }
 
 /// Fields as found in the markup, before cleaning and confidence assignment.
@@ -639,8 +697,8 @@ mod tests {
 
     use super::robots::ensure_robots_allowed;
     use super::{
-        check_content_type, parse_recipe, ImportError, ImportSource, ImportWarning,
-        JSON_LD_CONFIDENCE_BP, MICRODATA_CONFIDENCE_BP, SUSPICIOUS_CONFIDENCE_BP,
+        check_content_type, parse_recipe, with_utf8_charset, ImportError, ImportSource,
+        ImportWarning, JSON_LD_CONFIDENCE_BP, MICRODATA_CONFIDENCE_BP, SUSPICIOUS_CONFIDENCE_BP,
     };
     use crate::import::test_support::{fetcher, response, url};
 
@@ -828,6 +886,67 @@ mod tests {
         );
         assert!(check_content_type("application/xml").is_err());
         assert!(check_content_type("text/html; charset=utf-8").is_ok());
+    }
+
+    /// Encodes `text` as Windows-1252 bytes (the wire form of ISO-8859-1).
+    fn latin1(text: &str) -> Vec<u8> {
+        let (bytes, _, unmappable) = encoding_rs::WINDOWS_1252.encode(text);
+        assert!(!unmappable, "fixture is Latin-1 encodable");
+        bytes.into_owned()
+    }
+
+    #[test]
+    fn latin1_body_is_decoded_by_the_declared_charset() -> Result<(), Box<dyn Error>> {
+        let html = r#"<script type="application/ld+json">
+            {"@type": "Recipe", "name": "Tortilla de patatas",
+             "description": "La clásica", "recipeIngredient": ["2 patatas"],
+             "recipeInstructions": ["Pelar y cortar."]}
+        </script>"#;
+        // Quoted charset parameter: both forms occur in the wild.
+        let recipe = parse_recipe(&latin1(html), "text/html; charset=\"iso-8859-1\"")?;
+        assert_eq!(recipe.title.value, "Tortilla de patatas");
+        assert_eq!(
+            recipe
+                .description
+                .as_ref()
+                .map(|field| field.value.as_str()),
+            Some("La clásica")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_charset_falls_back_to_utf8() -> Result<(), Box<dyn Error>> {
+        let html = r#"<script type="application/ld+json">
+            {"@type": "Recipe", "name": "Tortilla clásica",
+             "recipeIngredient": ["2 patatas"], "recipeInstructions": ["Pelar."]}
+        </script>"#;
+        // A typo in the header must not mangle a UTF-8 page: "clásica" keeps
+        // its accent instead of being read as windows-1252 ("clÃ¡sica").
+        let recipe = parse_recipe(html.as_bytes(), "text/html; charset=bogus")?;
+        assert_eq!(recipe.title.value, "Tortilla clásica");
+        Ok(())
+    }
+
+    #[test]
+    fn undecodable_body_is_rejected() {
+        // A lone Latin-1 byte is not valid UTF-8: rejected, never patched
+        // with a replacement character.
+        let body = b"<script type=\"application/ld+json\">{\"name\": \"Caf\xe9\"}</script>";
+        assert!(matches!(
+            parse_recipe(body, "text/html; charset=utf-8"),
+            Err(ImportError::UndecodableBody { .. })
+        ));
+    }
+
+    #[test]
+    fn already_decoded_text_is_parsed_as_utf8() {
+        // A charset copied from the original page never reinterprets a JSON
+        // string, whose bytes are UTF-8 by contract.
+        assert_eq!(
+            with_utf8_charset("TEXT/HTML; charset=iso-8859-1"),
+            "text/html; charset=utf-8"
+        );
     }
 
     #[test]
