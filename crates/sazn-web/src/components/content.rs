@@ -280,29 +280,35 @@ pub fn SafetySnapshot(
             );
             Some(view! {
                 <div class="safety-snapshot__item" data-testid="household-safety" role="group" aria-label=aria>
-                    <dt class="data-small">{template(locale, "detail.household_label")}</dt>
-                    <dd class=format!("safety-snapshot__status data-readout safety-snapshot__status--{status_class}")>
-                        {status_text}
-                    </dd>
-                    <dd class="data-small">{members}</dd>
+                    <dl class="safety-snapshot__terms">
+                        <dt class="data-small">{template(locale, "detail.household_label")}</dt>
+                        <dd class=format!("safety-snapshot__status data-readout safety-snapshot__status--{status_class}")>
+                            {status_text}
+                        </dd>
+                        <dd class="data-small">{members}</dd>
+                    </dl>
                 </div>
             }.into_any())
         }
         None => Some(view! {
             <div class="safety-snapshot__item" data-testid="household-safety">
-                <dt class="data-small">{template(locale, "detail.household_label")}</dt>
-                <dd class="safety-snapshot__status data-readout">{template(locale, "household.unknown")}</dd>
+                <dl class="safety-snapshot__terms">
+                    <dt class="data-small">{template(locale, "detail.household_label")}</dt>
+                    <dd class="safety-snapshot__status data-readout">{template(locale, "household.unknown")}</dd>
+                </dl>
             </div>
         }.into_any()),
     };
     view! {
-        <dl class="safety-snapshot">
+        <div class="safety-snapshot">
             <div class="safety-snapshot__item" data-testid="vcr" role="group" aria-label=vcr_aria>
-                <dt class="data-small">{template(locale, "detail.vcr_label")}</dt>
-                <dd class="data-readout">{vcr_text}</dd>
-                <dd class="data-small">{template(locale, "detail.vcr_note")}</dd>
+                <dl class="safety-snapshot__terms">
+                    <dt class="data-small">{template(locale, "detail.vcr_label")}</dt>
+                    <dd class="data-readout">{vcr_text}</dd>
+                    <dd class="data-small">{template(locale, "detail.vcr_note")}</dd>
+                </dl>
             </div>
             {household_view}
-        </dl>
+        </div>
     }
 }
