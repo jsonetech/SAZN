@@ -37,3 +37,6 @@
 ## Reglas duras
 - Ningún SDK de ads/tracking.
 - Nunca desactivar una validación de seguridad para "hacer pasar" algo.
+
+## Riesgos aceptados
+- **`rsa` < 0.10.0 (`GHSA-c38w-74pg-36hr`, "Marvin Attack", alerta Dependabot 5, medium)** - aceptado 2026-12-21. Entra solo por `openidconnect` 4.1.0 (última publicada), que exige `rsa = "^0.9.2"`: no es corregible desde el lockfile. En el servidor, `openidconnect` usa RSA para verificar tokens OIDC con claves públicas, no para operaciones de clave privada expuestas a un canal temporal, así que la exposición práctica se considera mínima. Decisión humana; se revisa cuando `openidconnect` publique una versión con `rsa >= 0.10`.
