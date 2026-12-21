@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: spec SAZN×NexusZT slices 1-3 (restricciones + tally + kinds/payloads + sello) - entregando `feat/verification-seal` | Última verificación: 2026-12-21
+- Fase actual: spec SAZN×NexusZT slice 4 (cliente de sellado + recibo de cocción verificado) en `feat/verified-cook-receipt` | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -29,15 +29,17 @@
   - Spec SAZN×NexusZT (2026-12-21): restricciones de miembro persistidas (`0007_member_constraints.sql`: FK compuesta a `household_members`, trigger de `modified_at`, snapshot en `recipes.constraints_snapshot_at`; `sazn-server::constraints` con endpoints OIDC) y gate de k-anonimato + display de dos números (`sazn-server::tally`, MIN_K 50, RS-29/RS-30); el gate de Verified Cook rechaza si las restricciones cambiaron desde la evaluación; 29 tests Postgres (ADR-0021/0022)
   - Spec SAZN×NexusZT slice 2 (2026-12-21): `sazn-receipt` con registro cerrado de 9 kinds (`ReceiptKind`: códigos estables, `from_code` fail-closed, `proves()`) y 7 payloads de atestación (Verified Cook nombra la sesión persistida, nunca un bool de completed; `OpaqueId` en vez de `uuid` por allowlist del crate; numéricos reexportados de `sazn-core::num`); `SAFETY_EVALUATION_KIND` derivado del registro (ADR-0023)
   - Spec SAZN×NexusZT slice 3 (2026-12-21): sello de verificación visible - `sazn_proto::SealView` (id corto, fecha, engine, posición hoja/árbol, anclado, URL del bundle) y `sazn-web::VerificationSeal` con el límite escrito en es/ca/en (prueba autoría y fecha, no corrección); 13 claves `seal.*` con paridad (ADR-0024)
+  - Spec SAZN×NexusZT slice 4 (2026-12-21): `sazn-nexus::post_receipt` (POST `/v1/acp/receipt` con `kind_code` + payload, `SealedReceipt` validado) y `sazn-server::verified_cook_receipt::issue()` que deriva el `VerifiedCookAttestation` solo de hechos de la base (sesión completada, evaluación all-SAFE, membresía, restricciones frescas, rating) y sella vía `ReceiptSealer`; migración `0008_safety_receipt_id.sql`; 672 tests del workspace (ADR-0025)
+  - Probe móvil (2026-12-21): `cargo check -p sazn-client` compila para `aarch64-linux-android` y `aarch64-apple-ios` (check only; sin linkeo, FFI ni UI nativa)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit del merge de `feat/verification-seal` con main y su PR; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de `feat/verified-cook-receipt`; pendientes: caller de producción de `issue()` (endpoint NexusZT, cliente configurado, evaluación persistida), rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0024
+  - ADR-0001 … ADR-0025
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
@@ -53,3 +55,4 @@
   - R17: socket Live API del proveedor no implementado (protocolo no documentado en el repo; solo máquina de estados y cliente de token tras traits); ruta `/login` OIDC y siembra de sesión son configuración de deploy
   - R18: E2E de navegador del fetch real y del formulario de review sin JS no ejecutables acá; rexie/IndexedDB sigue bloqueado por falta del crate
   - Verified Cook: `completed`/`feedback_present` derivan de la sesión persistida (ADR-0018), pero el mirror web no envía nada hasta que converjan los ids de receta (referencia = UUID de receta); hogar y membresía modelados en servidor (ADR-0019) e identidad miembro↔veredicto por `member_ref` (ADR-0020), pero las restricciones del miembro se persisten con su instante de modificación (ADR-0021), y la evaluación del motor aún no está cableada (`/api/safety/evaluate` sin caller de `record_evaluation_snapshot`); el chequeo no está serializado contra mutaciones concurrentes de membresía; E2E de navegador del mirror pendiente
+  - Verified cook receipt: `issue()` sin caller de producción (falta endpoint de recibo en NexusZT, cliente/bearer configurado en el servidor y persistencia de la evaluación con `safety_receipt_id`/`constraints_snapshot_at`)

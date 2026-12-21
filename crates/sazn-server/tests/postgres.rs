@@ -6,14 +6,16 @@
 //! yet declared in the workspace.
 
 use std::error::Error;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use chrono::{DateTime, Utc};
 use sazn_core::num::{ConfidenceBp, MicroUsd};
+use sazn_nexus::{NexusError, SealedReceipt};
 use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
+use sazn_receipt::kinds::ReceiptKind;
 use sazn_server::auth::{AuthError, TokenVerifier, VerifiedClaims, VerifyFuture};
 use sazn_server::billing::provider::{
     CheckoutSession, FakeStripe, FakeStripeReply, StripeCustomer, StripeSubscription,
@@ -35,6 +37,7 @@ use sazn_server::ssrf::{
     HickoryHostResolver, ReqwestTransport, SafeFetcher, SsrfPolicy, FETCH_TIMEOUT, MAX_BODY_BYTES,
 };
 use sazn_server::state::AppState;
+use sazn_server::verified_cook_receipt::{issue, IssueError, ReceiptSealer, SealFuture};
 use sqlx::{PgPool, Row};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -2918,6 +2921,274 @@ async fn export_carries_only_the_callers_own_constraints() -> Result<(), Box<dyn
             .fetch_one(&pool)
             .await?;
     assert_eq!(remaining, 0);
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+/// Sealer that records what it was asked to seal and replays a canned receipt
+/// or a sidecar failure.
+struct ReceiptFake {
+    received: Mutex<Vec<(ReceiptKind, serde_json::Value)>>,
+    fails: bool,
+}
+
+impl ReceiptFake {
+    fn ok() -> Self {
+        Self {
+            received: Mutex::new(Vec::new()),
+            fails: false,
+        }
+    }
+
+    fn failing() -> Self {
+        Self {
+            received: Mutex::new(Vec::new()),
+            fails: true,
+        }
+    }
+
+    fn received(&self) -> Vec<(ReceiptKind, serde_json::Value)> {
+        match self.received.lock() {
+            Ok(mut guard) => std::mem::take(&mut guard),
+            Err(poisoned) => std::mem::take(&mut poisoned.into_inner()),
+        }
+    }
+}
+
+impl ReceiptSealer for ReceiptFake {
+    fn seal<'a>(&'a self, kind: ReceiptKind, payload: &'a serde_json::Value) -> SealFuture<'a> {
+        if let Ok(mut guard) = self.received.lock() {
+            guard.push((kind, payload.clone()));
+        }
+        let fails = self.fails;
+        Box::pin(async move {
+            if fails {
+                return Err(NexusError::Upstream { status: 503 });
+            }
+            Ok(SealedReceipt {
+                receipt_id: [7; 32],
+                leaf_index: 0,
+                tree_size: 1,
+                signature: vec![9; 64],
+                prev_hash: [8; 32],
+            })
+        })
+    }
+}
+
+/// Seeds one recipe whose stored safety proof can attest a cook, plus one
+/// completed session with feedback; returns the recipe, the household and the
+/// session.
+async fn seed_attestable_cook(
+    pool: &PgPool,
+    owner: &str,
+) -> Result<(Uuid, Uuid, Uuid), Box<dyn Error>> {
+    let household = seed_household(pool, owner).await?;
+    let recipe_id = seed_recipe(pool, owner, "Attestable recipe", Some(household)).await?;
+    let evaluation = household_evaluation(pool, household, SafetyStatus::Safe).await?;
+    sqlx::query(
+        "UPDATE recipes SET safety_evaluation = $2, safety_engine_version = '1.0.0', \
+         safety_knowledge_version = '0.4.0', safety_receipt_id = $3, checksum = $4 \
+         WHERE id = $1",
+    )
+    .bind(recipe_id)
+    .bind(evaluation)
+    .bind(vec![3_u8; 32])
+    .bind("ab".repeat(32))
+    .execute(pool)
+    .await?;
+    let session = insert_cook_session(
+        pool,
+        owner,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    Ok((recipe_id, household, session))
+}
+
+#[tokio::test]
+async fn verified_cook_receipt_is_derived_from_stored_facts_once() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let (recipe_id, household, session) = seed_attestable_cook(&pool, &owner).await?;
+    let sealer = ReceiptFake::ok();
+    let receipt = issue(&pool, &owner, recipe_id, session, &sealer).await?;
+    assert_eq!(receipt.leaf_index, 0);
+    assert_eq!(receipt.tree_size, 1);
+
+    // Every payload field is a stored fact, never a request value.
+    let received = sealer.received();
+    assert_eq!(received.len(), 1);
+    let Some((kind, payload)) = received.first() else {
+        return Err("the sealer must receive one payload".into());
+    };
+    assert_eq!(*kind, ReceiptKind::VerifiedCook);
+    assert_eq!(payload.get("rating_centi"), Some(&serde_json::json!(450)));
+    assert_eq!(
+        payload.get("engine_version"),
+        Some(&serde_json::json!("1.0.0"))
+    );
+    assert_eq!(
+        payload.get("knowledge_version"),
+        Some(&serde_json::json!("0.4.0"))
+    );
+    assert_eq!(
+        payload.get("household_ref"),
+        Some(&serde_json::to_value(member_ref(household, &owner))?)
+    );
+    assert_eq!(
+        payload.get("safety_receipt_id"),
+        Some(&serde_json::to_value(vec![3_u8; 32])?)
+    );
+    assert_eq!(
+        payload.get("cook_session_id"),
+        Some(&serde_json::to_value(session.as_bytes())?)
+    );
+    assert!(payload
+        .get("completed_at_epoch_s")
+        .is_some_and(serde_json::Value::is_i64));
+
+    // The session is attributed exactly once; a replay is refused by the
+    // unique index.
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE cook_session_id = $1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(recorded, 1);
+    assert!(matches!(
+        issue(&pool, &owner, recipe_id, session, &sealer).await,
+        Err(IssueError::AlreadyAttested)
+    ));
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_cook_receipt_refuses_unproved_facts() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let (recipe_id, household, session) = seed_attestable_cook(&pool, &owner).await?;
+    let sealer = ReceiptFake::ok();
+
+    // Completion is a fact of the stored session, not of the caller.
+    sqlx::query("UPDATE cook_sessions SET completed_at = NULL WHERE id = $1")
+        .bind(session)
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        issue(&pool, &owner, recipe_id, session, &sealer).await,
+        Err(IssueError::NotCompleted)
+    ));
+    // Feedback is required and read from the row.
+    sqlx::query(
+        "UPDATE cook_sessions SET completed_at = now(), feedback_present = false, \
+         feedback_rating_centi = NULL WHERE id = $1",
+    )
+    .bind(session)
+    .execute(&pool)
+    .await?;
+    assert!(matches!(
+        issue(&pool, &owner, recipe_id, session, &sealer).await,
+        Err(IssueError::NoFeedback)
+    ));
+    sqlx::query(
+        "UPDATE cook_sessions SET feedback_present = true, feedback_rating_centi = 420 \
+         WHERE id = $1",
+    )
+    .bind(session)
+    .execute(&pool)
+    .await?;
+
+    // WARNING (and UNKNOWN) are never proof of safety.
+    set_evaluation(
+        &pool,
+        recipe_id,
+        household_evaluation(&pool, household, SafetyStatus::Warning).await?,
+    )
+    .await?;
+    assert!(matches!(
+        issue(&pool, &owner, recipe_id, session, &sealer).await,
+        Err(IssueError::NotAllSafe)
+    ));
+    set_evaluation(
+        &pool,
+        recipe_id,
+        household_evaluation(&pool, household, SafetyStatus::Safe).await?,
+    )
+    .await?;
+
+    // A member added after the evaluation makes it describe an older
+    // household, even when the stored statuses are all SAFE.
+    let newcomer = format!("test-{}", Uuid::new_v4());
+    add_household_member(&pool, household, &newcomer).await?;
+    assert!(matches!(
+        issue(&pool, &owner, recipe_id, session, &sealer).await,
+        Err(IssueError::MembershipChanged)
+    ));
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &newcomer).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_cook_receipt_refuses_stale_constraints_and_a_failed_seal(
+) -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let (recipe_id, household, session) = seed_attestable_cook(&pool, &owner).await?;
+
+    // A sidecar failure is typed and writes nothing.
+    let failing = ReceiptFake::failing();
+    assert!(matches!(
+        issue(&pool, &owner, recipe_id, session, &failing).await,
+        Err(IssueError::NotSealed(_))
+    ));
+    let stored: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE cook_session_id = $1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, 0, "a refused seal is never stored");
+
+    // A constraint declared after the evaluation's snapshot refuses the cook.
+    insert_constraint(
+        &pool,
+        household,
+        &owner,
+        "allergy",
+        4,
+        Some("milk"),
+        Utc::now(),
+    )
+    .await?;
+    assert!(matches!(
+        issue(&pool, &owner, recipe_id, session, &ReceiptFake::ok()).await,
+        Err(IssueError::ConstraintsChanged)
+    ));
+
+    // Once the evaluation records the newest constraint, the same cook seals.
+    sqlx::query(
+        "UPDATE recipes SET constraints_snapshot_at = \
+         (SELECT MAX(modified_at) FROM member_constraints WHERE household_id = $2) \
+         WHERE id = $1",
+    )
+    .bind(recipe_id)
+    .bind(household)
+    .execute(&pool)
+    .await?;
+    let sealed = issue(&pool, &owner, recipe_id, session, &ReceiptFake::ok()).await?;
+    assert_eq!(sealed.tree_size, 1);
 
     cleanup_account(&pool, &owner).await?;
     Ok(())

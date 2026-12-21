@@ -6,6 +6,7 @@
 use std::fmt;
 
 use sazn_receipt::attestation::SafetyAttestation;
+use sazn_receipt::kinds::ReceiptKind;
 use sazn_receipt::receipt::SAFETY_EVALUATION_KIND;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,24 @@ pub struct ReceiptAck {
     pub signature: String,
     /// Hex hash of the previous receipt in the chain.
     pub prev_hash: String,
+}
+
+/// A receipt sealed by the sidecar for a typed payload.
+///
+/// Binary fields travel as integer arrays, the same convention as the safety
+/// attestation: no floats, no base64.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedReceipt {
+    /// Identifier of the appended receipt.
+    pub receipt_id: [u8; 32],
+    /// Leaf position in the receipt log.
+    pub leaf_index: u64,
+    /// Tree size at append time.
+    pub tree_size: u64,
+    /// Ed25519 signature of the log over the appended record.
+    pub signature: Vec<u8>,
+    /// Hash of the previous receipt in the chain.
+    pub prev_hash: [u8; 32],
 }
 
 /// Structured error envelope returned by the sidecar on 4xx.
@@ -122,6 +141,49 @@ impl<T: Transport> NexusClient<T> {
             .await?;
         parse_response(response.status, &response.body)
     }
+
+    /// Submits a typed payload to the sidecar and returns the receipt that
+    /// sealed it.
+    ///
+    /// `kind` is the closed registry entry: its numeric code travels, never a
+    /// free-form string. `payload` is the attestation JSON (for a Verified
+    /// Cook, `sazn_receipt::payloads::VerifiedCookAttestation`). The transport
+    /// posts to [`RECEIPT_PATH`] with the configured bearer token and timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NexusError`] on timeout, transport failure, a structured 4xx
+    /// rejection, a 5xx, or a response body that does not match the contract.
+    pub async fn post_receipt(
+        &self,
+        kind: ReceiptKind,
+        payload: &serde_json::Value,
+    ) -> Result<SealedReceipt, NexusError> {
+        let request = KindedReceiptRequest {
+            kind_code: kind.code(),
+            payload,
+        };
+        let body = serde_json::to_vec(&request)
+            .map_err(|error| NexusError::Serialization(error.to_string()))?;
+        let response = self
+            .transport
+            .send(HttpRequest {
+                path: RECEIPT_PATH.to_owned(),
+                bearer: self.bearer.clone(),
+                body,
+            })
+            .await?;
+        parse_sealed_response(response.status, &response.body)
+    }
+}
+
+/// Request body of a typed submission: the kind code plus the payload.
+#[derive(Serialize)]
+struct KindedReceiptRequest<'a> {
+    /// Stable numeric code of the receipt kind.
+    kind_code: u32,
+    /// The attestation to chain.
+    payload: &'a serde_json::Value,
 }
 
 /// Maps the sidecar's HTTP outcome to the client contract.
@@ -177,14 +239,61 @@ fn validate_ack(ack: &ReceiptAck) -> Result<(), NexusError> {
     Ok(())
 }
 
+/// Maps the sidecar's HTTP outcome of a typed submission to the client
+/// contract.
+fn parse_sealed_response(status: u16, body: &[u8]) -> Result<SealedReceipt, NexusError> {
+    match status {
+        200..=299 => {
+            let sealed: SealedReceipt = serde_json::from_slice(body)
+                .map_err(|error| NexusError::MalformedResponse(error.to_string()))?;
+            validate_sealed_receipt(&sealed)?;
+            Ok(sealed)
+        }
+        400..=499 => {
+            let envelope: ErrorEnvelope = serde_json::from_slice(body)
+                .map_err(|error| NexusError::MalformedResponse(error.to_string()))?;
+            Err(NexusError::Rejected {
+                code: envelope.error.code,
+                message: envelope.error.message,
+                retryable: envelope.error.retryable,
+            })
+        }
+        500..=599 => Err(NexusError::Upstream { status }),
+        other => Err(NexusError::UnexpectedStatus { status: other }),
+    }
+}
+
+/// Rejects a sealed receipt that could not describe a real append: an all-zero
+/// id (the fixed-size analogue of an empty one), a signature that is not a
+/// 64-byte Ed25519 one, or a position outside the tree.
+fn validate_sealed_receipt(sealed: &SealedReceipt) -> Result<(), NexusError> {
+    if sealed.receipt_id.iter().all(|byte| *byte == 0) {
+        return Err(NexusError::MalformedResponse(
+            "receipt_id must not be all zeros".to_owned(),
+        ));
+    }
+    if sealed.signature.len() != SIGNATURE_LEN {
+        return Err(NexusError::MalformedResponse(
+            "signature is not a 64-byte Ed25519 signature".to_owned(),
+        ));
+    }
+    if sealed.tree_size == 0 || sealed.leaf_index >= sealed.tree_size {
+        return Err(NexusError::MalformedResponse(
+            "leaf_index must be inside a non-empty tree".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use sazn_receipt::attestation::{SafetyAttestation, SafetyTally};
+    use sazn_receipt::kinds::ReceiptKind;
     use serde_json::{json, Value};
 
-    use super::{NexusClient, ReceiptAck};
+    use super::{NexusClient, ReceiptAck, SealedReceipt};
     use crate::error::NexusError;
     use crate::transport::{HttpRequest, HttpResponse, Transport, TransportError, TransportFuture};
 
@@ -415,6 +524,163 @@ mod tests {
         assert!(matches!(
             client.submit_receipt(&attestation()).await,
             Err(NexusError::UnexpectedStatus { status: 302 })
+        ));
+    }
+
+    /// A sealed receipt that satisfies every contract validation.
+    fn sealed_json() -> String {
+        let sealed = SealedReceipt {
+            receipt_id: [7; 32],
+            leaf_index: 3,
+            tree_size: 4,
+            signature: vec![9; 64],
+            prev_hash: [8; 32],
+        };
+        serde_json::to_string(&sealed)
+            .unwrap_or_else(|error| unreachable!("sealed receipt must serialize: {error}"))
+    }
+
+    #[tokio::test]
+    async fn post_receipt_sends_the_kind_code_and_payload_with_auth() {
+        let transport = FakeTransport::responding(200, &sealed_json());
+        let client = NexusClient::new(transport).with_bearer("token-1");
+        let payload = json!({"recipe_checksum": [1, 2, 3], "rating_centi": 420});
+        let sealed = client
+            .post_receipt(ReceiptKind::VerifiedCook, &payload)
+            .await
+            .unwrap_or_else(|error| unreachable!("must succeed: {error}"));
+        assert_eq!(sealed.receipt_id, [7; 32]);
+        assert_eq!(sealed.leaf_index, 3);
+        assert_eq!(sealed.tree_size, 4);
+        assert_eq!(sealed.signature.len(), 64);
+
+        let requests = client.transport.take_requests();
+        assert_eq!(requests.len(), 1);
+        let Some(request) = requests.first() else {
+            unreachable!("one request was sent");
+        };
+        assert_eq!(request.path, "/v1/acp/receipt");
+        assert_eq!(request.bearer.as_deref(), Some("token-1"));
+        // The bearer token is a secret: it never appears in a log line.
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("token-1"), "{debug}");
+        assert!(debug.contains("***"));
+        let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
+            unreachable!("body is JSON");
+        };
+        assert_eq!(body.get("kind_code"), Some(&json!(2)));
+        assert_eq!(body.get("payload"), Some(&payload));
+    }
+
+    #[tokio::test]
+    async fn post_receipt_timeout_is_mapped() {
+        let transport = FakeTransport::failing(TransportError::Timeout);
+        let client = NexusClient::new(transport);
+        assert!(matches!(
+            client
+                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+                .await,
+            Err(NexusError::Timeout)
+        ));
+    }
+
+    #[tokio::test]
+    async fn post_receipt_server_error_is_mapped() {
+        let transport = FakeTransport::responding(503, "");
+        let client = NexusClient::new(transport);
+        assert!(matches!(
+            client
+                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+                .await,
+            Err(NexusError::Upstream { status: 503 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn post_receipt_rejection_is_mapped() {
+        let body = json!({
+            "error": {"code": "KIND_NOT_ALLOWED", "message": "unknown kind", "retryable": false}
+        })
+        .to_string();
+        let transport = FakeTransport::responding(422, &body);
+        let client = NexusClient::new(transport);
+        match client
+            .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+            .await
+        {
+            Err(NexusError::Rejected {
+                code, retryable, ..
+            }) => {
+                assert_eq!(code, "KIND_NOT_ALLOWED");
+                assert!(!retryable);
+            }
+            other => unreachable!("expected a rejection, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn post_receipt_malformed_body_is_mapped() {
+        let transport = FakeTransport::responding(200, "not json");
+        let client = NexusClient::new(transport);
+        assert!(matches!(
+            client
+                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+                .await,
+            Err(NexusError::MalformedResponse(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn post_receipt_checks_the_sealed_shape() {
+        // A signature that is not 64 bytes cannot be a real append.
+        let bad_signature = json!({
+            "receipt_id": vec![7; 32],
+            "leaf_index": 0,
+            "tree_size": 1,
+            "signature": [],
+            "prev_hash": vec![8; 32],
+        })
+        .to_string();
+        let client = NexusClient::new(FakeTransport::responding(200, &bad_signature));
+        assert!(matches!(
+            client
+                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+                .await,
+            Err(NexusError::MalformedResponse(_))
+        ));
+
+        // A leaf outside the tree cannot describe a position.
+        let outside = json!({
+            "receipt_id": vec![7; 32],
+            "leaf_index": 4,
+            "tree_size": 4,
+            "signature": vec![9; 64],
+            "prev_hash": vec![8; 32],
+        })
+        .to_string();
+        let client = NexusClient::new(FakeTransport::responding(200, &outside));
+        assert!(matches!(
+            client
+                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+                .await,
+            Err(NexusError::MalformedResponse(_))
+        ));
+
+        // An all-zero id is the fixed-size analogue of an empty one.
+        let zero_id = json!({
+            "receipt_id": vec![0; 32],
+            "leaf_index": 0,
+            "tree_size": 1,
+            "signature": vec![9; 64],
+            "prev_hash": vec![8; 32],
+        })
+        .to_string();
+        let client = NexusClient::new(FakeTransport::responding(200, &zero_id));
+        assert!(matches!(
+            client
+                .post_receipt(ReceiptKind::VerifiedCook, &json!({}))
+                .await,
+            Err(NexusError::MalformedResponse(_))
         ));
     }
 }

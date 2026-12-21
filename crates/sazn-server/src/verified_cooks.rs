@@ -401,19 +401,49 @@ enum EvaluationGate {
     NeedsReevaluation,
 }
 
+/// Parses a stored evaluation document; `None` when absent or unreadable.
+pub(crate) fn stored_evaluation(
+    evaluation: Option<&serde_json::Value>,
+) -> Option<sazn_proto::SafetyEvaluation> {
+    evaluation
+        .cloned()
+        .and_then(|value| serde_json::from_value::<sazn_proto::SafetyEvaluation>(value).ok())
+}
+
+/// Whether the evaluation was computed for exactly `member_refs` (ADR-0020).
+///
+/// The comparison is exact, not cardinality: every verdict must carry a
+/// member reference and the multiset of references must equal `member_refs`,
+/// so a same-size swap, an addition, a removal or a duplicated verdict all
+/// refuse. A verdict without identity (a legacy evaluation) never matches.
+pub(crate) fn member_set_matches(
+    evaluation: &sazn_proto::SafetyEvaluation,
+    member_refs: &[[u8; 32]],
+) -> bool {
+    let mut evaluated: Vec<[u8; 32]> = Vec::with_capacity(evaluation.by_member.len());
+    for member in &evaluation.by_member {
+        let Some(reference) = member.member_ref else {
+            return false;
+        };
+        evaluated.push(reference);
+    }
+    let mut expected = member_refs.to_vec();
+    expected.sort_unstable();
+    evaluated.sort_unstable();
+    evaluated == expected
+}
+
 /// Whether a stored evaluation is all-`SAFE` for exactly the current members
 /// and newer than their newest membership row and constraint change.
 ///
-/// The identity comparison is exact, not cardinality: every verdict must
-/// carry a member reference and the multiset of references must equal
-/// `member_refs`, so a same-size swap, an addition, a removal or a duplicated
-/// verdict all refuse. `latest_join_epoch_s` is the newest
-/// `household_members.created_at`: an evaluation produced before it may
-/// describe an older membership even when the set matches again (a member who
-/// left and rejoined). Timestamps have second granularity, so an evaluation and
-/// a membership row in the same second are treated as ordered (the evaluation
-/// is accepted); a same-second remove-and-rejoin keeps the same member set and
-/// the same constraints, so it changes nothing the evaluation saw.
+/// The identity comparison is [`member_set_matches`]. `latest_join_epoch_s`
+/// is the newest `household_members.created_at`: an evaluation produced before
+/// it may describe an older membership even when the set matches again (a
+/// member who left and rejoined). Timestamps have second granularity, so an
+/// evaluation and a membership row in the same second are treated as ordered
+/// (the evaluation is accepted); a same-second remove-and-rejoin keeps the
+/// same member set and the same constraints, so it changes nothing the
+/// evaluation saw.
 ///
 /// `constraints_snapshot_at` is the newest constraint modification the
 /// evaluation read, and `constraints_modified_at` the current one; the
@@ -429,10 +459,7 @@ fn evaluation_gate(
     if member_refs.is_empty() {
         return EvaluationGate::NotSafe;
     }
-    let Some(evaluation) = evaluation
-        .cloned()
-        .and_then(|value| serde_json::from_value::<sazn_proto::SafetyEvaluation>(value).ok())
-    else {
+    let Some(evaluation) = stored_evaluation(evaluation) else {
         return EvaluationGate::NotSafe;
     };
     if !evaluation.all_members_safe() {
@@ -444,17 +471,7 @@ fn evaluation_gate(
     if !constraints_gate_passes(constraints_snapshot_at, constraints_modified_at) {
         return EvaluationGate::NeedsReevaluation;
     }
-    let mut evaluated: Vec<[u8; 32]> = Vec::with_capacity(evaluation.by_member.len());
-    for member in &evaluation.by_member {
-        let Some(reference) = member.member_ref else {
-            return EvaluationGate::NeedsReevaluation;
-        };
-        evaluated.push(reference);
-    }
-    let mut expected = member_refs.to_vec();
-    expected.sort_unstable();
-    evaluated.sort_unstable();
-    if evaluated == expected {
+    if member_set_matches(&evaluation, member_refs) {
         EvaluationGate::Verified
     } else {
         EvaluationGate::NeedsReevaluation
