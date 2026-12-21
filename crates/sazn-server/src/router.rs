@@ -63,6 +63,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/households/members/{uid}",
             delete(crate::households::remove_member),
         )
+        .route(
+            "/api/households/members/{uid}/constraints",
+            get(crate::constraints::list).put(crate::constraints::set),
+        )
         .route("/api/safety/evaluate", post(handlers::safety_evaluate))
         .route("/api/import/url", post(handlers::import_url))
         .route("/api/import/text", post(handlers::import_text))
@@ -548,6 +552,12 @@ mod tests {
                     .method("DELETE")
                     .uri("/api/households/members/other")
                     .body(Body::empty())?,
+                get("/api/households/members/other/constraints")?,
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/households/members/other/constraints")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{\"constraints\":[]}"))?,
             ])
         };
         // No token: a problem document, never an anonymous household.
