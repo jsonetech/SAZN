@@ -140,7 +140,7 @@ pub fn assert_workspace_acyclic(meta: &Metadata) -> Result<()> {
 /// Falla listando los crates secretos alcanzados desde cada cliente.
 pub fn assert_no_secret_in_client(meta: &Metadata) -> Result<()> {
     let graph = workspace_graph(meta);
-    let clients = ["sazn-web", "sazn-client"];
+    let clients = ["sazn-web", "sazn-client", "sazn-mcp"];
     let forbidden = ["sazn-kkg", "sazn-safety", "sazn-server", "sazn-nexus"];
     let mut violations: Vec<String> = Vec::new();
     for client in clients {
@@ -252,7 +252,7 @@ pub fn assert_core_is_no_std(meta: &Metadata) -> Result<()> {
 ///
 /// Falla nombrando la dependencia prohibida.
 pub fn assert_client_has_no_server_deps(meta: &Metadata) -> Result<()> {
-    let clients = ["sazn-web", "sazn-client"];
+    let clients = ["sazn-web", "sazn-client", "sazn-mcp"];
     let server_only = [
         "sqlx",
         "tokio",
