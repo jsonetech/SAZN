@@ -17,7 +17,7 @@
 | Postgres propio | cuenta, recetas, recibos | servicio | a definir |
 | NexusZT sidecar | hash de veredicto, recibo | atestación | a definir |
 | Modelo IA (R9) | texto de receta | parseo asistido | a definir |
-| Stripe (R14+) | pago | suscripción Plus | global |
+| Stripe (billing, R16) | pago | suscripción Plus | global |
 
 ## Retención
 - Papelera: 30 días (`TRASH_RETENTION_DAYS=30`), luego borrado definitivo.

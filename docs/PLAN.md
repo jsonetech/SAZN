@@ -1,6 +1,6 @@
 # PLAN
 
-Fases R0–R13 en orden estricto (BLUEPRINT §7). No se avanza de fase sin sus criterios de aceptación cumplidos.
+Fases R0–R13 en orden estricto (BLUEPRINT §7), completadas y aceptadas. Después de R13 los slices R14+ se construyen uno por milestone (ver `STATE.md`).
 
 | Fase | Trabajo | Aceptación |
 |---|---|---|
@@ -19,12 +19,12 @@ Fases R0–R13 en orden estricto (BLUEPRINT §7). No se avanza de fase sin sus c
 | **R12** | Verificación offline del cliente + bundle de terceros | Recibo verificable sin red |
 | **R13** | Endurecimiento: export, borrado de cuenta, rendimiento, a11y, auditoría WASM | Checklist completo |
 
-Después de R13 aceptado: R14–R20 (voz, TTS, Stripe+Plus), R21–R28 (media, sustituciones, nutrición), R29–R40 (plan semanal, despensa, compras compartidas, social), R41+ (embeddings, creadores, marketplace, B2B). No se construyen hasta R13.
+Después de R13 aceptado se construyeron R14–R35 como slices (voz, TTS, Stripe+Plus, cableado de cliente, servidor MCP, endurecimiento de confianza, escritor de la evaluación de seguridad, degradación e idempotencia del sellado). Los grupos restantes del roadmap (media, sustituciones, nutrición; plan semanal, despensa, compras compartidas, social; embeddings, creadores, marketplace, B2B) siguen sin construir.
 
 ## Definition of Done (cada tarea)
 
 ```bash
-cargo fmt --all -- --check
+cargo fmt -p sazn-core -p sazn-kkg -p sazn-safety -p sazn-proto -p sazn-receipt -p sazn-server -p sazn-client -p sazn-web -p sazn-nexus -p sazn-mcp -p xtask -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run -p xtask -- arch

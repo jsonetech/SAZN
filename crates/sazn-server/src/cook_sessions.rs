@@ -29,7 +29,7 @@ use sazn_proto::{
     CookSessionFeedbackRequest, CookSessionProgressRequest, CookSessionStartRequest,
     CookSessionTimer, CookSessionView,
 };
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
@@ -158,13 +158,13 @@ pub async fn start(
         detail: rejection.body_text(),
     })?;
     let recipe_id = recipe_id_of(&request.recipe_id)?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO cook_sessions (id, uid, recipe_id) \
          SELECT $1, $2, r.id FROM recipes r WHERE r.id = $3 AND r.deleted_at IS NULL \
          ON CONFLICT (uid, recipe_id) WHERE completed_at IS NULL \
          DO UPDATE SET uid = cook_sessions.uid \
          RETURNING {SESSION_COLUMNS}"
-    ))
+    )))
     .bind(Uuid::new_v4())
     .bind(&subject)
     .bind(recipe_id)
@@ -202,7 +202,7 @@ pub async fn update_progress(
     checked.dedup();
     let checked = serde_json::to_value(&checked).map_err(|_| AppError::Internal)?;
     let timers = serde_json::to_value(&request.timers).map_err(|_| AppError::Internal)?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO cook_sessions \
          (id, uid, recipe_id, step_index, furthest_step, checked_steps, timers) \
          SELECT $1, $2, r.id, $4, $4, $5, $6 \
@@ -214,7 +214,7 @@ pub async fn update_progress(
                        timers = EXCLUDED.timers, \
                        updated_at = now() \
          RETURNING {SESSION_COLUMNS}"
-    ))
+    )))
     .bind(Uuid::new_v4())
     .bind(&subject)
     .bind(recipe_id)
@@ -254,14 +254,14 @@ pub async fn submit_feedback(
     let rating_centi = i16::try_from(rating.value()).map_err(|_| AppError::BadRequest {
         detail: "rating_centi does not fit the stored column".to_owned(),
     })?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(AssertSqlSafe(format!(
         "UPDATE cook_sessions \
          SET feedback_present = true, feedback_rating_centi = $3, updated_at = now() \
          WHERE id = (SELECT id FROM cook_sessions \
                      WHERE uid = $1 AND recipe_id = $2 \
                      ORDER BY started_at DESC, id DESC LIMIT 1) \
          RETURNING {SESSION_COLUMNS}"
-    ))
+    )))
     .bind(&subject)
     .bind(recipe_id)
     .bind(rating_centi)
@@ -302,11 +302,11 @@ pub async fn complete(
     let Some(open) = open else {
         // No cook in progress: answer the last completed one, if any, so a
         // retried request is idempotent.
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT {SESSION_COLUMNS} FROM cook_sessions \
              WHERE uid = $1 AND recipe_id = $2 AND completed_at IS NOT NULL \
              ORDER BY started_at DESC, id DESC LIMIT 1"
-        ))
+        )))
         .bind(&subject)
         .bind(recipe_id)
         .fetch_optional(&state.db)
@@ -330,11 +330,11 @@ pub async fn complete(
                 .to_owned(),
         });
     }
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(AssertSqlSafe(format!(
         "UPDATE cook_sessions SET completed_at = now(), updated_at = now() \
          WHERE id = $1 AND uid = $2 \
          RETURNING {SESSION_COLUMNS}"
-    ))
+    )))
     .bind(session_id)
     .bind(&subject)
     .fetch_one(&state.db)

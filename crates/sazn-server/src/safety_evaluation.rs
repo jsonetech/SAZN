@@ -53,10 +53,28 @@
 //! stored evaluation still describes exactly the current verdict, constraints
 //! snapshot and versions is reused as-is: a repeated call neither rewrites the
 //! row nor seals a second receipt. A row left unsealed by a failed seal is not
-//! reused while a sealer is configured: the next call retries the seal. Two
-//! concurrent calls can both seal before one wins the row; the loser's receipt
-//! stays in the append-only `NexusZT` log unattributed, which proves nothing
-//! false (the same residue documented by [`crate::verified_cook_receipt`]).
+//! reused while a sealer is configured: the next call retries the seal.
+//!
+//! A seal that succeeded but whose write failed is not lost either: the
+//! sealed evaluation and its receipt id are recorded in `pending_receipts`
+//! (migration 0009) right after the seal, keyed by recipe, recipe checksum and
+//! constraints snapshot, and a retry that recomputes exactly the same
+//! evaluation reuses that receipt instead of sealing a second leaf. The row is
+//! deleted in the same transaction that stores the verdict: a write that fails
+//! transiently leaves it for the retry, and one that fails for good (a
+//! revision conflict or a deleted recipe) deletes it because the evaluation is
+//! void with the state it described.
+//!
+//! What remains open, honestly: two concurrent calls can both miss the
+//! pending row and both seal before one wins the recipe row; the loser's
+//! receipt stays in the append-only `NexusZT` log unattributed, which proves
+//! nothing false (the same residue documented by
+//! [`crate::verified_cook_receipt`]). True cross-process dedupe needs the
+//! gateway to deduplicate submissions, a `NexusZT` contract change this side
+//! cannot make. A crash between the seal and the pending write has the same
+//! residue, and so does a recipe whose content changed after a failed write:
+//! its old pending row is never reused again (the checksum is part of the key)
+//! and goes away with the recipe.
 
 use std::fmt::Write as _;
 
@@ -175,45 +193,49 @@ pub async fn evaluate_and_store(
     // The seal is attempted before the write, but its failure does not
     // withhold the verdict: AuditFailureMode::Block delivers it unsealed and
     // marked, never as verified.
-    let (sealed_receipt, unsealed) = match sealer {
-        Some(sealer) => {
-            match seal(
-                &recipe,
-                &evaluation,
-                &knowledge_version,
-                &snapshot,
-                uid,
-                sealer,
-            )
-            .await
-            {
-                Ok(receipt) => (Some(receipt), Unsealed::NotConfigured),
-                Err(AppError::Nexus(error)) => {
-                    tracing::warn!(
-                        category = nexus_failure_category(&error),
-                        "receipt sealing failed: storing the evaluation unsealed"
-                    );
-                    (None, Unsealed::SealFailed)
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        None => (None, Unsealed::NotConfigured),
-    };
-    store(
-        &state.db,
+    let pending_key = PendingKey {
         recipe_id,
+        constraints_snapshot_at: snapshot.constraints_snapshot_at,
+        recipe_checksum: &recipe.checksum,
+    };
+    let SealStage {
+        evaluation,
+        receipt_id,
+        unsealed,
+    } = seal_stage(
+        state,
+        &pending_key,
+        &recipe,
+        evaluation,
+        &knowledge_version,
+        &snapshot,
+        uid,
+    )
+    .await?;
+    let stored = store(
+        &state.db,
+        &pending_key,
         recipe.rev,
         &evaluation,
         &knowledge_version,
-        &snapshot,
-        sealed_receipt.as_ref(),
+        receipt_id,
     )
-    .await?;
+    .await;
+    if let Err(error) = stored {
+        if voids_pending_receipt(&error) {
+            // The evaluation is void with the state it described: its pending
+            // receipt must not be reused by a retry. A failed cleanup does not
+            // mask the original error, and the row stays bounded by the recipe.
+            if delete_pending(&state.db, &pending_key).await.is_err() {
+                tracing::warn!("could not delete the void pending receipt");
+            }
+        }
+        return Err(error);
+    }
     Ok(outcome(
         evaluation,
         knowledge_version,
-        sealed_receipt.map(|receipt| receipt.receipt_id_hex()),
+        receipt_id.map(|id| hex_encode(&id)),
         unsealed,
     ))
 }
@@ -837,6 +859,166 @@ fn normalized(evaluation: &wire::SafetyEvaluation) -> wire::SafetyEvaluation {
     copy
 }
 
+/// Identity of one pending receipt: the recipe, the constraint snapshot the
+/// evaluation read and the recipe content it was computed from.
+///
+/// The checksum and the snapshot are part of the key: a recipe whose content
+/// or household constraints changed is a different evaluation and must never
+/// reuse an older receipt.
+#[derive(Debug, Clone, Copy)]
+struct PendingKey<'a> {
+    /// Recipe the evaluation belongs to.
+    recipe_id: Uuid,
+    /// Constraint snapshot the evaluation read (`None` without constraints).
+    constraints_snapshot_at: Option<DateTime<Utc>>,
+    /// Stored recipe checksum, hex SHA-256.
+    recipe_checksum: &'a str,
+}
+
+/// A receipt that was sealed for one evaluation but whose verdict write has
+/// not succeeded yet (migration 0009).
+struct PendingReceipt {
+    /// The evaluation document the receipt's result hash commits to.
+    evaluation: wire::SafetyEvaluation,
+    /// Id of the sealed receipt.
+    receipt_id: [u8; 32],
+    /// Engine version recorded with the seal.
+    engine_version: String,
+    /// Knowledge version recorded with the seal.
+    knowledge_version: String,
+}
+
+impl PendingReceipt {
+    /// Whether this pending receipt backs exactly the fresh evaluation.
+    ///
+    /// The versions must agree, the verdict content (everything but the
+    /// evaluation instant and the display alias, [`normalized`]) must be
+    /// identical, and the sealed evaluation must not predate the newest
+    /// membership row: a member who joined in between makes it stale.
+    fn matches(
+        &self,
+        fresh: &wire::SafetyEvaluation,
+        knowledge_version: &str,
+        latest_join_epoch_s: i64,
+    ) -> bool {
+        self.engine_version == fresh.engine_version
+            && self.knowledge_version == knowledge_version
+            && self.evaluation.evaluated_at_epoch_s >= latest_join_epoch_s
+            && normalized(&self.evaluation) == normalized(fresh)
+    }
+}
+
+/// Reads the pending receipt of `key`, if one exists.
+///
+/// A row that cannot be read as an evaluation (or whose receipt id is not 32
+/// bytes) backs nothing: it is treated as absent and the next seal overwrites
+/// it.
+async fn load_pending(
+    pool: &PgPool,
+    key: &PendingKey<'_>,
+) -> Result<Option<PendingReceipt>, AppError> {
+    let row = sqlx::query(
+        "SELECT engine_version, knowledge_version, evaluation, receipt_id \
+         FROM pending_receipts \
+         WHERE recipe_id = $1 AND constraints_snapshot_at IS NOT DISTINCT FROM $2 \
+           AND recipe_checksum = $3",
+    )
+    .bind(key.recipe_id)
+    .bind(key.constraints_snapshot_at)
+    .bind(key.recipe_checksum)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let engine_version: String = row.try_get("engine_version")?;
+    let knowledge_version: String = row.try_get("knowledge_version")?;
+    let evaluation: serde_json::Value = row.try_get("evaluation")?;
+    let receipt_id: Vec<u8> = row.try_get("receipt_id")?;
+    let Ok(evaluation) = serde_json::from_value::<wire::SafetyEvaluation>(evaluation) else {
+        return Ok(None);
+    };
+    let Ok(receipt_id) = <[u8; 32]>::try_from(receipt_id) else {
+        return Ok(None);
+    };
+    Ok(Some(PendingReceipt {
+        evaluation,
+        receipt_id,
+        engine_version,
+        knowledge_version,
+    }))
+}
+
+/// Records the sealed evaluation before its verdict write.
+///
+/// One statement is one transaction: either the row is remembered or it is
+/// not. A row of the same key is replaced: it belonged to an evaluation that
+/// no longer matches (otherwise it would have been reused).
+async fn record_pending(
+    pool: &PgPool,
+    key: &PendingKey<'_>,
+    evaluation: &wire::SafetyEvaluation,
+    knowledge_version: &str,
+    receipt_id: [u8; 32],
+) -> Result<(), AppError> {
+    let evaluation_json = serde_json::to_value(evaluation).map_err(|_| AppError::Internal)?;
+    sqlx::query(
+        "INSERT INTO pending_receipts \
+         (recipe_id, constraints_snapshot_at, recipe_checksum, engine_version, \
+          knowledge_version, evaluation, receipt_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT ON CONSTRAINT pending_receipts_key DO UPDATE SET \
+           engine_version = EXCLUDED.engine_version, \
+           knowledge_version = EXCLUDED.knowledge_version, \
+           evaluation = EXCLUDED.evaluation, \
+           receipt_id = EXCLUDED.receipt_id, \
+           sealed_at = now()",
+    )
+    .bind(key.recipe_id)
+    .bind(key.constraints_snapshot_at)
+    .bind(key.recipe_checksum)
+    .bind(&evaluation.engine_version)
+    .bind(knowledge_version)
+    .bind(evaluation_json)
+    .bind(receipt_id.to_vec())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Deletes the pending receipt of `key`, if any.
+///
+/// `executor` accepts both a pool and a transaction's connection: the verdict
+/// write deletes it inside its own transaction, and a void evaluation deletes
+/// it after the failure.
+async fn delete_pending<'e, E>(executor: E, key: &PendingKey<'_>) -> Result<(), AppError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    sqlx::query(
+        "DELETE FROM pending_receipts \
+         WHERE recipe_id = $1 AND constraints_snapshot_at IS NOT DISTINCT FROM $2 \
+           AND recipe_checksum = $3",
+    )
+    .bind(key.recipe_id)
+    .bind(key.constraints_snapshot_at)
+    .bind(key.recipe_checksum)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Whether a failed write makes the pending receipt void instead of merely
+/// delayed.
+///
+/// A revision conflict or a missing recipe means the evaluation describes a
+/// state that no longer exists: it can never be reused honestly, so its
+/// receipt is discarded. A database failure is transient: the row stays for
+/// the retry.
+fn voids_pending_receipt(error: &AppError) -> bool {
+    matches!(error, AppError::Conflict { .. } | AppError::NotFound)
+}
+
 /// Seals one safety attestation through the configured sealer.
 async fn seal(
     recipe: &StoredRecipe,
@@ -849,6 +1031,94 @@ async fn seal(
     let attestation = safety_attestation(recipe, evaluation, knowledge_version, snapshot, uid)?;
     let payload = attestation.to_value().map_err(|_| AppError::Internal)?;
     Ok(sealer.seal(ReceiptKind::SafetyEvaluation, &payload).await?)
+}
+
+/// What the sealing stage produced: the evaluation to store, the receipt id
+/// backing it (when one does) and the degradation to report otherwise.
+struct SealStage {
+    /// Evaluation to store: the fresh one, or the sealed one of a reuse.
+    evaluation: wire::SafetyEvaluation,
+    /// Id of the sealed receipt, `None` when the evaluation is stored unsealed.
+    receipt_id: Option<[u8; 32]>,
+    /// Why no receipt backs it, when none does.
+    unsealed: Unsealed,
+}
+
+/// Seals `evaluation`, or reuses the receipt a previous attempt sealed for it.
+///
+/// A pending receipt of the same key that matches the fresh evaluation is
+/// reused: its document is returned as sealed (it is what the receipt's
+/// result hash commits to) and the sealer is not called again. Otherwise the
+/// evaluation is sealed and the result remembered before the write. A failed
+/// seal degrades to an unsealed evaluation, never an error.
+async fn seal_stage(
+    state: &AppState,
+    key: &PendingKey<'_>,
+    recipe: &StoredRecipe,
+    evaluation: wire::SafetyEvaluation,
+    knowledge_version: &str,
+    snapshot: &MemberSnapshot,
+    uid: &str,
+) -> Result<SealStage, AppError> {
+    let Some(sealer) = state.sealer.as_deref() else {
+        return Ok(SealStage {
+            evaluation,
+            receipt_id: None,
+            unsealed: Unsealed::NotConfigured,
+        });
+    };
+    let pending = load_pending(&state.db, key).await?.filter(|pending| {
+        pending.matches(&evaluation, knowledge_version, snapshot.latest_join_epoch_s)
+    });
+    if let Some(pending) = pending {
+        // A previous attempt sealed this exact evaluation but its write
+        // failed: reuse the sealed receipt instead of sealing a new leaf.
+        return Ok(SealStage {
+            evaluation: pending.evaluation,
+            receipt_id: Some(pending.receipt_id),
+            unsealed: Unsealed::NotConfigured,
+        });
+    }
+    match seal(
+        recipe,
+        &evaluation,
+        knowledge_version,
+        snapshot,
+        uid,
+        sealer,
+    )
+    .await
+    {
+        Ok(receipt) => {
+            // Remembered before the write: a failed write leaves the receipt
+            // reusable for the retry.
+            record_pending(
+                &state.db,
+                key,
+                &evaluation,
+                knowledge_version,
+                receipt.receipt_id,
+            )
+            .await?;
+            Ok(SealStage {
+                evaluation,
+                receipt_id: Some(receipt.receipt_id),
+                unsealed: Unsealed::NotConfigured,
+            })
+        }
+        Err(AppError::Nexus(error)) => {
+            tracing::warn!(
+                category = nexus_failure_category(&error),
+                "receipt sealing failed: storing the evaluation unsealed"
+            );
+            Ok(SealStage {
+                evaluation,
+                receipt_id: None,
+                unsealed: Unsealed::SealFailed,
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Log-safe category of a sidecar failure.
@@ -943,25 +1213,29 @@ fn not_attestable() -> AppError {
 /// The recipe row is locked and its revision re-checked: a recipe changed
 /// between the read and the write refuses the write instead of storing a
 /// verdict of older content. The receipt id is absent when sealing was skipped
-/// or failed: the row is then stored unsealed, never marked verified.
+/// or failed: the row is then stored unsealed, never marked verified. The
+/// pending receipt of this key is deleted in the same transaction, so a
+/// committed verdict never leaves one behind while a failed write keeps it for
+/// the retry.
 async fn store(
     pool: &PgPool,
-    recipe_id: Uuid,
+    key: &PendingKey<'_>,
     expected_rev: i32,
     evaluation: &wire::SafetyEvaluation,
     knowledge_version: &str,
-    snapshot: &MemberSnapshot,
-    sealed: Option<&SealedReceipt>,
+    receipt_id: Option<[u8; 32]>,
 ) -> Result<(), AppError> {
     let evaluation_json = serde_json::to_value(evaluation).map_err(|_| AppError::Internal)?;
+    // The evaluation's own instant, which for a reused receipt is the sealed
+    // one: the stored document and the column never disagree.
     let evaluated_at: DateTime<Utc> =
-        DateTime::from_timestamp(snapshot.now_epoch_s, 0).ok_or(AppError::Internal)?;
-    let receipt_id: Option<Vec<u8>> = sealed.map(|receipt| receipt.receipt_id.to_vec());
+        DateTime::from_timestamp(evaluation.evaluated_at_epoch_s, 0).ok_or(AppError::Internal)?;
+    let receipt_id: Option<Vec<u8>> = receipt_id.map(|id| id.to_vec());
     let mut tx = pool.begin().await?;
     let current = sqlx::query(
         "SELECT rev, deleted_at IS NOT NULL AS deleted FROM recipes WHERE id = $1 FOR UPDATE",
     )
-    .bind(recipe_id)
+    .bind(key.recipe_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(current) = current else {
@@ -983,7 +1257,7 @@ async fn store(
          safety_engine_version = $4, safety_knowledge_version = $5, rts_label = $6, \
          safety_receipt_id = $7, rev = rev + 1, updated_at = now() WHERE id = $1",
     )
-    .bind(recipe_id)
+    .bind(key.recipe_id)
     .bind(evaluation_json)
     .bind(evaluated_at)
     .bind(&evaluation.engine_version)
@@ -997,9 +1271,12 @@ async fn store(
     }
     // The snapshot is written from the same transaction as the verdict, with
     // the value this request actually read.
-    if !record_evaluation_snapshot(&mut *tx, recipe_id, snapshot.constraints_snapshot_at).await? {
+    if !record_evaluation_snapshot(&mut *tx, key.recipe_id, key.constraints_snapshot_at).await? {
         return Err(AppError::NotFound);
     }
+    // The pending receipt is consumed by the write that stores its verdict:
+    // on success nothing lingers, on failure the row survives the rollback.
+    delete_pending(&mut *tx, key).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1022,9 +1299,11 @@ mod tests {
 
     use super::{
         hex_encode, nexus_failure_category, outcome, parse_recipe_content, proto_status,
-        solo_member_ref, stored_confidence, stored_traces, tally, to_proto, MemberInput, Unsealed,
-        RECEIPT_SEAL_FAILED, RECEIPT_UNSEALED,
+        solo_member_ref, stored_confidence, stored_traces, tally, to_proto, voids_pending_receipt,
+        MemberInput, PendingReceipt, Unsealed, RECEIPT_SEAL_FAILED, RECEIPT_UNSEALED,
+        RECIPE_CHANGED,
     };
+    use crate::error::AppError;
     use crate::households::member_ref;
     use sazn_nexus::NexusError;
     use uuid::Uuid;
@@ -1337,5 +1616,71 @@ mod tests {
             assert!(!category.contains("internal detail"), "{error:?}");
             assert!(!category.contains("KIND_NOT_ALLOWED"), "{error:?}");
         }
+    }
+
+    #[test]
+    fn a_pending_receipt_is_reused_only_for_the_same_sealed_evaluation() {
+        let fresh = wire_evaluation();
+        let pending = PendingReceipt {
+            evaluation: fresh.clone(),
+            receipt_id: [7; 32],
+            engine_version: fresh.engine_version.clone(),
+            knowledge_version: "kkg-1.0.0".to_owned(),
+        };
+        assert!(pending.matches(&fresh, "kkg-1.0.0", 0));
+
+        // The evaluation instant is not part of the identity: the retry
+        // recomputes it.
+        let mut replayed = fresh.clone();
+        replayed.evaluated_at_epoch_s = 42;
+        assert!(pending.matches(&replayed, "kkg-1.0.0", 0));
+
+        // A different knowledge or engine version is a different evaluation.
+        assert!(!pending.matches(&fresh, "kkg-2.0.0", 0));
+        let other_engine = PendingReceipt {
+            evaluation: fresh.clone(),
+            receipt_id: [8; 32],
+            engine_version: "safety-9.9.9".to_owned(),
+            knowledge_version: "kkg-1.0.0".to_owned(),
+        };
+        assert!(!other_engine.matches(&fresh, "kkg-1.0.0", 0));
+
+        // A member row newer than the sealed evaluation makes it stale.
+        assert!(!pending.matches(&fresh, "kkg-1.0.0", 1));
+
+        // Different verdict content is never reused.
+        let mut changed = fresh.clone();
+        changed.rts = sazn_proto::RtsLabel::Review;
+        assert!(!pending.matches(&changed, "kkg-1.0.0", 0));
+
+        // The display alias is not part of the identity (the sealed document
+        // is reused as-is, alias included).
+        let mut aliased = fresh.clone();
+        aliased.by_member = vec![member_verdict(WireStatus::Safe)];
+        let mut sealed = aliased.clone();
+        if let Some(member) = sealed.by_member.first_mut() {
+            member.member_alias = "Old alias".to_owned();
+        }
+        let pending_alias = PendingReceipt {
+            evaluation: sealed,
+            receipt_id: [9; 32],
+            engine_version: aliased.engine_version.clone(),
+            knowledge_version: "kkg-1.0.0".to_owned(),
+        };
+        assert!(pending_alias.matches(&aliased, "kkg-1.0.0", 0));
+    }
+
+    #[test]
+    fn only_a_void_evaluation_discards_its_pending_receipt() {
+        assert!(voids_pending_receipt(&AppError::Conflict {
+            code: RECIPE_CHANGED,
+            detail: String::new(),
+        }));
+        assert!(voids_pending_receipt(&AppError::NotFound));
+        // A transient database failure keeps the receipt for the retry.
+        assert!(!voids_pending_receipt(&AppError::Database(
+            sqlx::Error::PoolTimedOut
+        )));
+        assert!(!voids_pending_receipt(&AppError::Internal));
     }
 }

@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: degradación del fallo de sellado en safety_evaluate en `feat/seal-failure-degradation` | Última verificación: 2026-12-21
+- Fase actual: rama `feat/sealing-idempotency` - R35 (sellado idempotente por `(recipe_id, constraints_snapshot_at, recipe_checksum)`, ADR-0030), el fix del pin de SAFETY.md, la limpieza de deps sin uso (ADR-0010) y la actualización de dependencias a la última estable (ADR-0031, sin commitear al momento de escribir esto); pendiente de commit y entrega | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -12,7 +12,7 @@
   - R7: `sazn-server::import` (JSON-LD/microdata sin IA, robots.txt RFC 9309, confianza 9500/8500/4000, límites MIME y tamaño); 114 tests unitarios de servidor (+52 de import) + 3 de integración
   - R8: `sazn-receipt` + `sazn-nexus` (recibos firmados, verificación Merkle, bundle auto-verificable, cliente del sidecar con mapeo de errores); 243 tests del workspace; `nexus-acp` por ruta local (ADR-0006)
   - R9: `sazn-server::ai` (capabilities con registry, guards de inyección/presupuesto, schema estricto y evals en bp; proveedor fake en tests); 290 tests del workspace
-  - R10: `sazn-proto` (DTOs de veredicto/receta), `sazn-client::config` y `sazn-web` (design system Leptos 0.7, shell, i18n es/ca/en, library/detail/review, Cook Mode stub); 346 tests del workspace
+  - R10: `sazn-proto` (DTOs de veredicto/receta), `sazn-client::config` y `sazn-web` (design system Leptos (hoy 0.8), shell, i18n es/ca/en, library/detail/review, Cook Mode stub); 346 tests del workspace
   - R11: Cook Mode en `sazn-web` (pantalla always-on, 3 timers concurrentes con barra `aria-live`, pill de seguridad persistente, wake lock con fallback, sesión offline reanudable vía `CookSessionStore`, texto 24-40 px); 378 tests del workspace
   - R12: verificación offline en `sazn-client` (cache tras `VerdictStore`, pubkey embebida, stale o cambio de engine → Unknown) y bundle de terceros con CLI `sazn-verify` en `sazn-receipt`; 400 tests del workspace
   - R13: hardening - export de datos (`GET /api/account/export`) y borrado de cuenta idempotente con ledger pseudonimizado (`DELETE /api/account`), auditoría a11y con correcciones de contraste/ARIA, wasm hydrate 257,560 B gzip (< 300 KB) y auditoría WASM RS-12 sin marcadores del KKG; 413 tests del workspace
@@ -36,18 +36,21 @@
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
   - Escritor de producción de safety_evaluate (2026-12-21): `sazn-server::safety_evaluation` evalúa con el motor sobre restricciones realmente leídas, persiste veredicto + versiones + receipt id + `constraints_snapshot_at` en una transacción y sella vía `ReceiptSealer` (kind SafetyEvaluation); fail-closed 404/422/409/RECEIPT_NOT_SEALED; 733 tests del workspace, suite Postgres 41/41 (ADR-0029); pin `nexus-acp` `bb21068`
   - Degradación del sellado (2026-12-21): si NexusZT falla, la evaluación se persiste sin sello con `receipt_absent_reason: "SEAL_FAILED"` (200) conforme a SAFETY.md §TRUST/DESIGN; el fail-closed queda en el recibo de Verified Cook (403 ATTESTATION_NOT_POSSIBLE); suite Postgres 42/42 (ADR-0029 actualizado)
+  - R35 (2026-12-21): sellado idempotente - `0009_pending_receipts.sql` (`pending_receipts`, único `NULLS NOT DISTINCT (recipe_id, constraints_snapshot_at, recipe_checksum)`); `safety_evaluation` reusa la evaluación sellada y su receipt id cuando las versiones, la evaluación normalizada (`normalized`) y el alta de membresía más reciente coinciden, upsertea la fila pendiente tras sellar (`ON CONFLICT DO UPDATE`) y la borra en la transacción que escribe el veredicto; una escritura nula (409/404) la borra, una transitoria la deja; 2 tests unitarios nuevos y 3 tests Postgres nuevos; `ci: OK` y suite Postgres 45/45 con Postgres 16.16 (ADR-0030)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de `feat/seal-failure-degradation`; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de `feat/sealing-idempotency` y entrega; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto, re-ejecutar `ci` y la suite Postgres tras la actualización de dependencias (ADR-0031)
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0029
+  - ADR-0001 … ADR-0031
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
-  - 9 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010)
+  - Sin warnings de Cargo del workspace desde 2026-12-21: se eliminaron del `Cargo.toml` raíz las 9 deps sin uso (`aws-lc-rs`, `criterion`, `gloo-timers`, `insta`, `jsonwebtoken`, `leptos_axum`, `leptos_router`, `rexie`, `zeroize`); se re-agregan con versión verificada cuando una fase las consuma (ADR-0010 actualizado). Queda solo el aviso de futuro rechazo de `proc-macro-error2 v2.0.1`, transitivia de los macros de Leptos, ajena al workspace
+  - sqlx 0.9.1 exige `rust-version = 1.94.0` y el workspace declara 1.90: el bump se hizo por decisión humana aceptada, pero el `rust-version` declarado debe subirse a 1.94 (la toolchain instalada 1.100.1 compila igual) - ADR-0031
+  - Actualización de dependencias (ADR-0031): `cargo deny` pasaba antes del bump de sqlx (pendiente de re-ejecución) y `multiple-versions = warn` reporta majors duplicados transitivos (`sha2` 0.10+0.11, `hmac` 0.12+0.13, `reqwest` 0.12+0.13, `tower-http` 0.6+0.7)
   - KKG: el plural catalán `ous` no resuelve (stem por debajo de `MIN_PLURAL_STEM_LEN`); evals: set dorado semilla de 12 recetas vs 200 por versión de modelo que exige EVALS.md
   - R10: Playwright/axe no instalados (cobertura equivalente vía SSR markup + ARIA), wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta` pendientes
   - R11: IndexedDB (`rexie`) sin conectar (store detrás de `CookSessionStore`), E2E real de navegador (Playwright/axe, modo avión) no ejecutable acá; wake lock/timers/resume cubiertos solo por tests de lógica/SSR
@@ -60,3 +63,4 @@
   - R18: E2E de navegador del fetch real y del formulario de review sin JS no ejecutables acá; rexie/IndexedDB sigue bloqueado por falta del crate
   - Verified Cook: `completed`/`feedback_present` derivan de la sesión persistida (ADR-0018), pero el mirror web no envía nada hasta que converjan los ids de receta (referencia = UUID de receta); hogar y membresía modelados en servidor (ADR-0019) e identidad miembro↔veredicto por `member_ref` (ADR-0020), pero las restricciones del miembro se persisten con su instante de modificación (ADR-0021) y la evaluación del motor ya se computa y persiste desde `/api/safety/evaluate` (ADR-0029), aunque el sealer contra el sidecar NexusZT vivo sigue pendiente; el chequeo no está serializado contra mutaciones concurrentes de membresía; E2E de navegador del mirror pendiente
   - Verified cook receipt: `issue()` ya tiene caller de producción (`POST /api/verified-cooks` con sealer configurado, ADR-0026) y el kind `VerifiedCook` quedó admitido upstream como código 6 (ADR-0027); la evaluación con `safety_receipt_id`/`constraints_snapshot_at` ya se persiste desde `/api/safety/evaluate` (ADR-0029); el sealer contra el sidecar NexusZT vivo sigue pendiente
+  - R35: dos peticiones concurrentes pueden sellar ambas antes de que una gane la fila de la receta (la perdedora recibe 409; el dedupe real entre procesos requiere un cambio de contrato en NexusZT); un crash entre el sello y el upsert pendiente aún puede dejar un recibo huérfano (mucho más angosto); una fila pendiente con checksum cambiado nunca se reusa y permanece hasta que se borren la receta o la cuenta (cascada de la FK)

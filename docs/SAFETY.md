@@ -283,7 +283,7 @@ reales sin arrastrar nada. El gate `assert_no_gateway_linkage` lo verifica.
 ```toml
 # sazn-receipt/Cargo.toml
 [dependencies]
-nexus-acp = { git = "https://github.com/jsonetech/NexusZT", rev = "8b11b467d1cb" }
+nexus-acp = { git = "https://github.com/jsonetech/NexusZT", rev = "bb21068", version = "0.1" }
 serde      = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc", "preserve_order"] }
 sha2       = { version = "0.10", default-features = false }

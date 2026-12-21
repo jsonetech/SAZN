@@ -6,6 +6,7 @@
 //! yet declared in the workspace.
 
 use std::error::Error;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -2957,8 +2958,12 @@ async fn export_carries_only_the_callers_own_constraints() -> Result<(), Box<dyn
 
 /// Sealer that records what it was asked to seal and replays a canned receipt
 /// or a sidecar failure.
+///
+/// Every seal returns a different receipt id (07, 08, ... in call order), so a
+/// test can tell a reused receipt from a second seal by the id it reads back.
 struct ReceiptFake {
     received: Mutex<Vec<(ReceiptKind, serde_json::Value)>>,
+    seals: AtomicU32,
     fails: bool,
 }
 
@@ -2966,6 +2971,7 @@ impl ReceiptFake {
     fn ok() -> Self {
         Self {
             received: Mutex::new(Vec::new()),
+            seals: AtomicU32::new(0),
             fails: false,
         }
     }
@@ -2973,6 +2979,7 @@ impl ReceiptFake {
     fn failing() -> Self {
         Self {
             received: Mutex::new(Vec::new()),
+            seals: AtomicU32::new(0),
             fails: true,
         }
     }
@@ -2991,12 +2998,14 @@ impl ReceiptSealer for ReceiptFake {
             guard.push((kind, payload.clone()));
         }
         let fails = self.fails;
+        let call = self.seals.fetch_add(1, Ordering::Relaxed);
+        let byte = 7_u8.saturating_add(u8::try_from(call).unwrap_or(u8::MAX));
         Box::pin(async move {
             if fails {
                 return Err(NexusError::Upstream { status: 503 });
             }
             Ok(SealedReceipt {
-                receipt_id: [7; 32],
+                receipt_id: [byte; 32],
                 leaf_index: 0,
                 tree_size: 1,
                 signature: vec![9; 64],
@@ -3928,6 +3937,198 @@ async fn safety_evaluate_refuses_unreadable_stored_input() -> Result<(), Box<dyn
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let stored = stored_safety(&pool, second).await?;
     assert_eq!(stored.evaluation, None);
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+/// Receipt ids of the pending (sealed, not yet stored) receipts of a recipe.
+async fn pending_receipt_ids(
+    pool: &PgPool,
+    recipe_id: Uuid,
+) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
+    Ok(
+        sqlx::query_scalar("SELECT receipt_id FROM pending_receipts WHERE recipe_id = $1")
+            .bind(recipe_id)
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
+/// Makes the next delete of `recipe_id`'s pending receipt fail (a transient
+/// write failure after the seal); returns the trigger's name for cleanup.
+async fn fail_the_next_pending_delete(
+    pool: &PgPool,
+    recipe_id: Uuid,
+) -> Result<String, Box<dyn Error>> {
+    let name = format!("fail_pending_delete_{}", Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {name}() RETURNS trigger AS $$ \
+         BEGIN RAISE EXCEPTION 'forced write failure'; END; $$ LANGUAGE plpgsql"
+    )))
+    .execute(pool)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER {name} BEFORE DELETE ON pending_receipts \
+         FOR EACH ROW WHEN (OLD.recipe_id = '{recipe_id}'::uuid) \
+         EXECUTE FUNCTION {name}()"
+    )))
+    .execute(pool)
+    .await?;
+    Ok(name)
+}
+
+/// Drops the trigger (and its function) of [`fail_the_next_pending_delete`].
+async fn drop_pending_delete_failure(pool: &PgPool, name: &str) -> Result<(), Box<dyn Error>> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {name} ON pending_receipts"
+    )))
+    .execute(pool)
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP FUNCTION {name}()")))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Seeds one household recipe that can be sealed: readable content and a hex
+/// checksum; returns the recipe id.
+async fn seed_sealable_recipe(pool: &PgPool, owner: &str) -> Result<Uuid, Box<dyn Error>> {
+    let household = seed_household(pool, owner).await?;
+    let recipe_id = seed_recipe(pool, owner, "Sealable", Some(household)).await?;
+    set_content(
+        pool,
+        recipe_id,
+        safety_content(
+            &serde_json::json!([{"name": "arroz", "confidence_bp": 10000}]),
+            &serde_json::json!([{"text": "Hervir el arroz"}]),
+        ),
+    )
+    .await?;
+    set_checksum(pool, recipe_id, &"ab".repeat(32)).await?;
+    Ok(recipe_id)
+}
+
+#[tokio::test]
+async fn a_failed_write_keeps_the_sealed_receipt_for_the_retry() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_sealable_recipe(&pool, &owner).await?;
+    let sealer = Arc::new(ReceiptFake::ok());
+    let state = app_state_with_sealer(&pool, &owner, sealer.clone())?;
+
+    // The verdict write fails after the seal: the delete of the pending
+    // receipt is refused inside the write's transaction, which rolls the
+    // whole write back. The sealed receipt must survive for the retry.
+    let failure = fail_the_next_pending_delete(&pool, recipe_id).await?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response_json(response).await?;
+    assert_eq!(
+        body.pointer("/code").and_then(serde_json::Value::as_str),
+        Some("DATABASE_UNAVAILABLE")
+    );
+    assert_eq!(sealer.received().len(), 1);
+    assert_eq!(
+        pending_receipt_ids(&pool, recipe_id).await?,
+        vec![vec![7_u8; 32]]
+    );
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.evaluation, None, "the failed write stores nothing");
+    drop_pending_delete_failure(&pool, &failure).await?;
+
+    // The retry reuses the sealed receipt: the sealer is not asked again and
+    // the stored verdict cites the same id.
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await?;
+    let expected_id = "07".repeat(32);
+    assert_eq!(
+        body.pointer("/receipt_id_hex")
+            .and_then(serde_json::Value::as_str),
+        Some(expected_id.as_str())
+    );
+    assert_eq!(sealer.received().len(), 0, "the retry must not reseal");
+    assert!(
+        pending_receipt_ids(&pool, recipe_id).await?.is_empty(),
+        "the committed verdict consumes its pending receipt"
+    );
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.receipt_id, Some(vec![7_u8; 32]));
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_recipe_seals_anew_instead_of_reusing_the_pending_receipt(
+) -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_sealable_recipe(&pool, &owner).await?;
+    let sealer = Arc::new(ReceiptFake::ok());
+    let state = app_state_with_sealer(&pool, &owner, sealer.clone())?;
+
+    let failure = fail_the_next_pending_delete(&pool, recipe_id).await?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sealer.received().len(), 1);
+    assert_eq!(
+        pending_receipt_ids(&pool, recipe_id).await?,
+        vec![vec![7_u8; 32]]
+    );
+    drop_pending_delete_failure(&pool, &failure).await?;
+
+    // The recipe content changed (its checksum with it): the pending receipt
+    // of the old content is never reused, a new leaf is sealed.
+    set_checksum(&pool, recipe_id, &"cd".repeat(32)).await?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(sealer.received().len(), 1);
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.receipt_id, Some(vec![8_u8; 32]));
+
+    cleanup_account(&pool, &owner).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pending_receipt_of_another_version_is_replaced_not_reused() -> Result<(), Box<dyn Error>>
+{
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_sealable_recipe(&pool, &owner).await?;
+    let sealer = Arc::new(ReceiptFake::ok());
+    let state = app_state_with_sealer(&pool, &owner, sealer.clone())?;
+
+    let failure = fail_the_next_pending_delete(&pool, recipe_id).await?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sealer.received().len(), 1);
+    drop_pending_delete_failure(&pool, &failure).await?;
+
+    // The pending receipt was sealed by another knowledge version: it does
+    // not back this evaluation, so it is replaced by the new seal (the same
+    // key, updated) instead of being reused.
+    sqlx::query("UPDATE pending_receipts SET knowledge_version = 'kkg-0.0.0' WHERE recipe_id = $1")
+        .bind(recipe_id)
+        .execute(&pool)
+        .await?;
+    let response = post_evaluate(&state, recipe_id).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(sealer.received().len(), 1);
+    let stored = stored_safety(&pool, recipe_id).await?;
+    assert_eq!(stored.receipt_id, Some(vec![8_u8; 32]));
+    assert!(
+        pending_receipt_ids(&pool, recipe_id).await?.is_empty(),
+        "the replaced pending receipt is consumed by the new write"
+    );
 
     cleanup_account(&pool, &owner).await?;
     Ok(())

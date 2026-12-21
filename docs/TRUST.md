@@ -13,4 +13,4 @@
   nunca a `Safe`.
 
 ## Estado
-- `nexus-acp`: resuelto por pin de git (ADR-0006): `git = "https://github.com/jsonetech/NexusZT"`, `rev = "8b11b467d1cb"`, `version = "0.1"` en el `Cargo.toml` raíz.
+- `nexus-acp`: resuelto por pin de git (ADR-0006): `git = "https://github.com/jsonetech/NexusZT"`, `rev = "bb21068"`, `version = "0.1"` en el `Cargo.toml` raíz (el pin se movió varias veces: 8b11b467d1cb -> 7997a4d -> 7ecc7b4 -> bb21068; ver ADR-0006/0026/0027).
