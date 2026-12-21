@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: escritor de producción de safety_evaluate en `feat/safety-evaluate-writer` | Última verificación: 2026-12-21
+- Fase actual: degradación del fallo de sellado en safety_evaluate en `feat/seal-failure-degradation` | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -35,10 +35,11 @@
   - Alineación de kinds (2026-12-21): `ReceiptKind::VerifiedCook` = 6 (el código del registro upstream de `nexus-acp`, admitido en NexusZT PR #59), kinds propios de SAZN movidos al rango privado 100-106 para no colisionar con el registro upstream (2 = Observation, 3 = AuditGap), pin `nexus-acp` a `7ecc7b4`; `ci: OK` (ADR-0027)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
   - Escritor de producción de safety_evaluate (2026-12-21): `sazn-server::safety_evaluation` evalúa con el motor sobre restricciones realmente leídas, persiste veredicto + versiones + receipt id + `constraints_snapshot_at` en una transacción y sella vía `ReceiptSealer` (kind SafetyEvaluation); fail-closed 404/422/409/RECEIPT_NOT_SEALED; 733 tests del workspace, suite Postgres 41/41 (ADR-0029); pin `nexus-acp` `bb21068`
+  - Degradación del sellado (2026-12-21): si NexusZT falla, la evaluación se persiste sin sello con `receipt_absent_reason: "SEAL_FAILED"` (200) conforme a SAFETY.md §TRUST/DESIGN; el fail-closed queda en el recibo de Verified Cook (403 ATTESTATION_NOT_POSSIBLE); suite Postgres 42/42 (ADR-0029 actualizado)
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de `feat/safety-evaluate-writer`; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de `feat/seal-failure-degradation`; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):

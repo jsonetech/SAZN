@@ -192,8 +192,12 @@ pub async fn usage(
 /// KKG, the household members and their stored constraints are loaded, the
 /// engine computes the verdict, and one transaction stores the verdict, its
 /// engine and knowledge versions, the constraint snapshot it read and (when a
-/// sealer is configured) the sealed receipt id. Without a sealer the response
-/// reports the unsealed degradation.
+/// sealer is configured and seals successfully) the sealed receipt id.
+///
+/// A deployment without a sealer, or one whose sidecar fails, still answers
+/// `200` with the stored evaluation and no receipt id: the response marks the
+/// degradation (`NEXUSZT_NOT_CONFIGURED` or `SEAL_FAILED`) and never presents
+/// the verdict as verified.
 ///
 /// The recipe is authorized here: its owner, or a member of its household.
 /// Anything else is the same `404` as a missing recipe.
@@ -203,9 +207,8 @@ pub async fn usage(
 /// Returns `400` for a malformed body, `401` without a valid token, `404` when
 /// the user or recipe does not exist or the caller cannot see it, `422` when
 /// the stored recipe or household data cannot be read as safety input, `403`
-/// when a configured sealer cannot attest the recipe, `502`/`503`/`504` when
-/// the sealer fails, `409` when the recipe changed during the evaluation, and
-/// `503` when Postgres is unreachable.
+/// when a configured sealer cannot attest the recipe, `409` when the recipe
+/// changed during the evaluation, and `503` when Postgres is unreachable.
 pub async fn safety_evaluate(
     State(state): State<Arc<AppState>>,
     AuthUser { subject }: AuthUser,

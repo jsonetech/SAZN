@@ -35,25 +35,35 @@
 //! and the response says so ([`RECEIPT_UNSEALED`]): a deployment without the
 //! trust layer degrades visibly, never silently.
 //!
+//! A failing sealer is the same degradation, never an error: SAFETY.md's
+//! `AuditFailureMode::Block` says a receipt that cannot be written is
+//! delivered unsealed and marked as such, never as verified. The evaluation is
+//! stored with a `NULL` receipt id and the response reports
+//! [`RECEIPT_SEAL_FAILED`]; the sidecar's message is neither returned nor
+//! logged (only the failure category is). The Verified Cook gate still refuses
+//! the unsealed recipe: it requires the safety receipt id.
+//!
 //! # Failure and idempotency
 //!
-//! The seal happens before the write and the write is one transaction: a
-//! failed seal leaves the stored row untouched (no half-written evaluation,
-//! no stale verdict presented as fresh). The row is updated in place, never
-//! inserted, and a recipe whose stored evaluation still describes exactly the
-//! current verdict, constraints snapshot and versions is reused as-is: a
-//! repeated call neither rewrites the row nor seals a second receipt. Two
-//! concurrent calls can both seal before one wins the row; the loser's
-//! receipt stays in the append-only `NexusZT` log unattributed, which proves
-//! nothing false (the same residue documented by
-//! [`crate::verified_cook_receipt`]).
+//! The seal is attempted before the write and the write is one transaction:
+//! the evaluation, its versions, its constraint snapshot and (when sealing
+//! succeeded) the receipt id are stored together or not at all. A failed seal
+//! does not abort it - the row is stored unsealed - while a database failure
+//! does. The row is updated in place, never inserted, and a recipe whose
+//! stored evaluation still describes exactly the current verdict, constraints
+//! snapshot and versions is reused as-is: a repeated call neither rewrites the
+//! row nor seals a second receipt. A row left unsealed by a failed seal is not
+//! reused while a sealer is configured: the next call retries the seal. Two
+//! concurrent calls can both seal before one wins the row; the loser's receipt
+//! stays in the append-only `NexusZT` log unattributed, which proves nothing
+//! false (the same residue documented by [`crate::verified_cook_receipt`]).
 
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
 use sazn_core::num::ConfidenceBp;
 use sazn_kkg::Allergen;
-use sazn_nexus::SealedReceipt;
+use sazn_nexus::{NexusError, SealedReceipt};
 use sazn_proto as wire;
 use sazn_receipt::attestation::{household_ref, sha256, SafetyAttestation, SafetyTally};
 use sazn_receipt::kinds::ReceiptKind;
@@ -82,6 +92,10 @@ pub const RECIPE_CHANGED: &str = "RECIPE_CHANGED";
 /// stored unsealed and a Verified Cook receipt cannot cite it.
 pub const RECEIPT_UNSEALED: &str = "NEXUSZT_NOT_CONFIGURED";
 
+/// Reason reported when the configured sealer failed: the evaluation is
+/// stored unsealed and a Verified Cook receipt cannot cite it.
+pub const RECEIPT_SEAL_FAILED: &str = "SEAL_FAILED";
+
 /// Domain separator of the member reference of a recipe with no household.
 ///
 /// Distinct from [`crate::households::member_ref`]'s domain, so a solo
@@ -107,6 +121,11 @@ pub struct EvaluationOutcome {
 ///
 /// `uid` is the authenticated caller; `recipe_id` names the recipe.
 ///
+/// A sidecar failure is not an error: per SAFETY.md's `AuditFailureMode::Block`
+/// the evaluation is stored unsealed and reported with
+/// [`RECEIPT_SEAL_FAILED`], never as verified. The same holds without a
+/// configured sealer ([`RECEIPT_UNSEALED`]).
+///
 /// # Errors
 ///
 /// Returns [`AppError::NotFound`] when the recipe is missing, deleted or not
@@ -114,9 +133,8 @@ pub struct EvaluationOutcome {
 /// recipe or household document cannot be read as safety input,
 /// [`AppError::Forbidden`] with [`ATTESTATION_NOT_POSSIBLE`] when a sealer is
 /// configured but the recipe cannot fill an attestation,
-/// [`AppError::Nexus`] when the sidecar fails to seal, [`AppError::Conflict`]
-/// with [`RECIPE_CHANGED`] when the recipe changed under the evaluation, and
-/// [`AppError::Database`] when Postgres fails.
+/// [`AppError::Conflict`] with [`RECIPE_CHANGED`] when the recipe changed
+/// under the evaluation, and [`AppError::Database`] when Postgres fails.
 pub async fn evaluate_and_store(
     state: &AppState,
     uid: &str,
@@ -146,13 +164,20 @@ pub async fn evaluate_and_store(
             .as_deref()
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
             .map(|id| hex_encode(&id));
-        return Ok(outcome(stored, knowledge_version, stored_receipt_hex));
+        return Ok(outcome(
+            stored,
+            knowledge_version,
+            stored_receipt_hex,
+            Unsealed::NotConfigured,
+        ));
     }
 
-    // Seal before writing: a failed seal must leave the stored row untouched.
-    let sealed_receipt = match sealer {
-        Some(sealer) => Some(
-            seal(
+    // The seal is attempted before the write, but its failure does not
+    // withhold the verdict: AuditFailureMode::Block delivers it unsealed and
+    // marked, never as verified.
+    let (sealed_receipt, unsealed) = match sealer {
+        Some(sealer) => {
+            match seal(
                 &recipe,
                 &evaluation,
                 &knowledge_version,
@@ -160,9 +185,20 @@ pub async fn evaluate_and_store(
                 uid,
                 sealer,
             )
-            .await?,
-        ),
-        None => None,
+            .await
+            {
+                Ok(receipt) => (Some(receipt), Unsealed::NotConfigured),
+                Err(AppError::Nexus(error)) => {
+                    tracing::warn!(
+                        category = nexus_failure_category(&error),
+                        "receipt sealing failed: storing the evaluation unsealed"
+                    );
+                    (None, Unsealed::SealFailed)
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        None => (None, Unsealed::NotConfigured),
     };
     store(
         &state.db,
@@ -178,19 +214,44 @@ pub async fn evaluate_and_store(
         evaluation,
         knowledge_version,
         sealed_receipt.map(|receipt| receipt.receipt_id_hex()),
+        unsealed,
     ))
 }
 
+/// Reason reported when an evaluation is stored without a sealed receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsealed {
+    /// No receipt sealer is configured for this deployment.
+    NotConfigured,
+    /// The configured sealer failed: transport, timeout, upstream, rejection
+    /// or a malformed answer.
+    SealFailed,
+}
+
+impl Unsealed {
+    /// Documented, stable reason code reported to the caller.
+    const fn code(self) -> &'static str {
+        match self {
+            Self::NotConfigured => RECEIPT_UNSEALED,
+            Self::SealFailed => RECEIPT_SEAL_FAILED,
+        }
+    }
+}
+
 /// Builds the response value, keeping the degradation explicit.
+///
+/// `unsealed` names the degradation to report when `receipt_id_hex` is `None`
+/// and is ignored otherwise: a sealed evaluation is never marked unsealed.
 fn outcome(
     evaluation: wire::SafetyEvaluation,
     knowledge_version: String,
     receipt_id_hex: Option<String>,
+    unsealed: Unsealed,
 ) -> EvaluationOutcome {
     let receipt_absent_reason = if receipt_id_hex.is_some() {
         None
     } else {
-        Some(RECEIPT_UNSEALED)
+        Some(unsealed.code())
     };
     EvaluationOutcome {
         evaluation,
@@ -790,6 +851,24 @@ async fn seal(
     Ok(sealer.seal(ReceiptKind::SafetyEvaluation, &payload).await?)
 }
 
+/// Log-safe category of a sidecar failure.
+///
+/// A [`NexusError`] can carry transport details, the sidecar's message or an
+/// upstream body; none of that is logged. The category is a closed set, one per
+/// variant, so operators can tell a timeout from a rejection without seeing
+/// what crossed the wire.
+const fn nexus_failure_category(error: &NexusError) -> &'static str {
+    match error {
+        NexusError::Timeout => "timeout",
+        NexusError::Transport(_) => "transport",
+        NexusError::Upstream { .. } => "upstream",
+        NexusError::Rejected { .. } => "rejected",
+        NexusError::UnexpectedStatus { .. } => "unexpected_status",
+        NexusError::MalformedResponse(_) => "malformed_response",
+        NexusError::Serialization(_) => "serialization",
+    }
+}
+
 /// Builds the attestation of one evaluation: hashes, versions, instant and
 /// counters only.
 ///
@@ -863,7 +942,8 @@ fn not_attestable() -> AppError {
 ///
 /// The recipe row is locked and its revision re-checked: a recipe changed
 /// between the read and the write refuses the write instead of storing a
-/// verdict of older content. A failed seal never reaches this function.
+/// verdict of older content. The receipt id is absent when sealing was skipped
+/// or failed: the row is then stored unsealed, never marked verified.
 async fn store(
     pool: &PgPool,
     recipe_id: Uuid,
@@ -941,10 +1021,12 @@ mod tests {
     use sazn_safety::{evaluate, HouseholdMember, IngredientFact, SafetyStatus, Severity};
 
     use super::{
-        hex_encode, parse_recipe_content, proto_status, solo_member_ref, stored_confidence,
-        stored_traces, tally, to_proto, MemberInput,
+        hex_encode, nexus_failure_category, outcome, parse_recipe_content, proto_status,
+        solo_member_ref, stored_confidence, stored_traces, tally, to_proto, MemberInput, Unsealed,
+        RECEIPT_SEAL_FAILED, RECEIPT_UNSEALED,
     };
     use crate::households::member_ref;
+    use sazn_nexus::NexusError;
     use uuid::Uuid;
 
     #[test]
@@ -1179,5 +1261,81 @@ mod tests {
         assert_eq!(hex_encode(&[]), "");
         // The kind of the sealed safety attestation is the registered one.
         assert_eq!(ReceiptKind::SafetyEvaluation.code(), 1);
+    }
+
+    /// One minimal wire evaluation.
+    fn wire_evaluation() -> sazn_proto::SafetyEvaluation {
+        sazn_proto::SafetyEvaluation {
+            by_member: Vec::new(),
+            rts: sazn_proto::RtsLabel::Incomplete,
+            freshness: sazn_proto::VerdictFreshness::Fresh,
+            evaluated_at_epoch_s: 0,
+            engine_version: "safety-0.1.0".to_owned(),
+        }
+    }
+
+    #[test]
+    fn unsealed_reasons_are_distinct_and_documented() {
+        assert_eq!(Unsealed::NotConfigured.code(), RECEIPT_UNSEALED);
+        assert_eq!(Unsealed::SealFailed.code(), RECEIPT_SEAL_FAILED);
+        assert_ne!(Unsealed::NotConfigured.code(), Unsealed::SealFailed.code());
+        // The codes are part of the API contract.
+        assert_eq!(RECEIPT_UNSEALED, "NEXUSZT_NOT_CONFIGURED");
+        assert_eq!(RECEIPT_SEAL_FAILED, "SEAL_FAILED");
+    }
+
+    #[test]
+    fn a_sealed_evaluation_is_never_marked_unsealed() {
+        let sealed_id = "07".repeat(32);
+        let sealed = outcome(
+            wire_evaluation(),
+            "kkg-1.0.0".to_owned(),
+            Some(sealed_id.clone()),
+            Unsealed::SealFailed,
+        );
+        assert_eq!(sealed.receipt_id_hex, Some(sealed_id));
+        assert_eq!(sealed.receipt_absent_reason, None);
+
+        let failed = outcome(
+            wire_evaluation(),
+            "kkg-1.0.0".to_owned(),
+            None,
+            Unsealed::SealFailed,
+        );
+        assert_eq!(failed.receipt_id_hex, None);
+        assert_eq!(failed.receipt_absent_reason, Some(RECEIPT_SEAL_FAILED));
+
+        let unconfigured = outcome(
+            wire_evaluation(),
+            "kkg-1.0.0".to_owned(),
+            None,
+            Unsealed::NotConfigured,
+        );
+        assert_eq!(unconfigured.receipt_absent_reason, Some(RECEIPT_UNSEALED));
+    }
+
+    #[test]
+    fn every_sidecar_failure_has_its_own_log_category() {
+        let errors = [
+            NexusError::Timeout,
+            NexusError::Transport("internal detail".to_owned()),
+            NexusError::Upstream { status: 503 },
+            NexusError::Rejected {
+                code: "KIND_NOT_ALLOWED".to_owned(),
+                message: "internal detail".to_owned(),
+                retryable: false,
+            },
+            NexusError::UnexpectedStatus { status: 302 },
+            NexusError::MalformedResponse("internal detail".to_owned()),
+            NexusError::Serialization("internal detail".to_owned()),
+        ];
+        let categories: Vec<&str> = errors.iter().map(nexus_failure_category).collect();
+        let unique: std::collections::BTreeSet<&str> = categories.iter().copied().collect();
+        assert_eq!(unique.len(), categories.len());
+        // Only the category is loggable: never the error's own detail.
+        for (error, category) in errors.iter().zip(&categories) {
+            assert!(!category.contains("internal detail"), "{error:?}");
+            assert!(!category.contains("KIND_NOT_ALLOWED"), "{error:?}");
+        }
     }
 }
