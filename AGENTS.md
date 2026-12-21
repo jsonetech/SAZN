@@ -3,8 +3,8 @@
 SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Leptos SSR/hydrate client, Axum + Postgres server. Food-safety verdicts are computed server-side and cryptographically attested through NexusZT.
 
 ## Current repo state
-- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/`. The R0-R13 plan plus later slices (R14-R35: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes, safety-evaluate writer, seal degradation, idempotent sealing) are implemented and verified; R14-R34 are merged to `main` through PRs #1-#15 and R35 is on `feat/sealing-idempotency`, pending commit. The branch also carries the dependency update to latest stable (ADR-0031).
-- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0031), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
+- Full workspace at the repo root: 10 crates under `crates/` plus `xtask/` and the Node `e2e/` harness. The R0-R13 plan plus later slices (R14-R37: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes, safety-evaluate writer, seal degradation, idempotent sealing, browser E2E harness, testing/tooling batch) are implemented, verified and merged to `main` through PRs #1-#19. `main` is the delivered state; work happens on short-lived branches delivered by PR + merge.
+- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0033), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
 - Do not invent code that contradicts the docs; when code and docs disagree, code wins and the doc gets a `docs/DECISIONS.md` entry.
 
 ## Read the contract before changing anything
@@ -24,6 +24,7 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 - `sazn-kkg` and `sazn-safety` are server-only secrets: `sazn-web`/`sazn-client` must never reach them (xtask gate `assert_no_secret_in_client`). The offline client verifies signed verdicts with an embedded pubkey; it never evaluates safety.
 - Golden safety rule: never `Safe` if any ingredient has `canonical_id == None` or `confidence_bp < 7000`; absent proof means `Unknown`, never `Safe` by default.
 - Never disable tests, validations, security rules or the arch gate to make something pass.
+- Licensing: workspace `BUSL-1.1` (Licensor `jsonetech`; non-production/non-commercial use granted, commercial use needs a license; Change Date 2030-12-21, Change License Apache-2.0) EXCEPT `sazn-receipt`, `sazn-client` and `sazn-mcp`, which are explicitly Apache-2.0 (public verification surface). Do not change license fields or drop the per-crate overrides (ADR-0003).
 
 ## Commands
 - Full gate: `powershell -File scripts/ci.ps1` - the six DoD commands, exits on first failure, prints `ci: OK`.
@@ -31,6 +32,10 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 - Single package: `cargo test -p sazn-core`, `cargo clippy -p sazn-safety --all-targets --locked -- -D warnings`.
 - DB integration tests: `crates/sazn-server/tests/postgres.rs` skip without `DATABASE_URL`; with a Postgres 16 instance they apply the sqlx migrations and run. `cargo test -p sazn-server --test postgres`.
 - sqlx 0.9 rejects dynamic SQL strings: `format!`-built SQL made only of fixed fragments (never user input) must be wrapped in `sqlx::AssertSqlSafe`, in the server AND its tests, or the build fails with E0277 "dynamic SQL strings should be audited".
+- nextest (optional, NOT in the DoD): `cargo nextest run --workspace` with `nextest.toml` profiles; `ci.ps1` keeps `cargo test` because nextest is slower warm on Windows and skips doctests.
+- Developer tools (not gates): `cargo mutants -p sazn-safety` (mutation testing), `pwsh scripts/geiger.ps1` (unsafe baseline check) or `-Update`, `cargo machete` (unused deps).
+- Browser E2E: `cd e2e; npm ci; npx playwright test` - Playwright starts the Rust `ssr_preview` example itself. Not in `ci.ps1` (needs Node + browsers).
+- Wire snapshots: `cargo test -p sazn-server --test wire_snapshots`; pending snapshots fail by default - accept intentionally with `INSTA_UPDATE=always` and review the diff.
 - WASM audit (RS-12): `bash scripts/audit-wasm.sh` rebuilds the hydrate wasm-release artifact and asserts no KKG/safety markers leak.
 - Bundle verification: `bash scripts/verify-bundle.sh <bundle-dir>` or the `sazn-verify` CLI in `sazn-receipt`.
 - The rest of the suite is hermetic (fake providers/transports for AI, TTS, voice and Stripe).
@@ -38,7 +43,7 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 ## Architecture essentials
 - Dep graph: `sazn-core` (public, no_std) -> {`sazn-kkg`, `sazn-safety` (server-only secrets), `sazn-proto` (public DTOs)}; `sazn-server` also depends on kkg + safety; `sazn-proto` -> `sazn-client` (wasm) -> `sazn-web` (Leptos); `sazn-server` -> `sazn-nexus` -> `nexus-acp` types (compile time) -> HTTP sidecar to NexusZT (separate repo/process).
 - `cargo run -p xtask -- arch` enforces 7 rules: acyclic graph, no secret in client, no gateway linkage, core is `no_std`, client has no server deps, receipt is minimal, `no_std` crates declare deps directly.
-- `nexus-acp` comes from a git pin in the root `Cargo.toml` (`git = "https://github.com/jsonetech/NexusZT", rev = "bb21068"`, ADR-0006); it is not published on crates.io. Check the actual `rev` in `Cargo.toml` before assuming it - the pin moves as NexusZT lands changes.
+- `nexus-acp` comes from a git pin in the root `Cargo.toml` (`git = "https://github.com/jsonetech/NexusZT", rev = "9708373"`, ADR-0006); it is not published on crates.io. Check the actual `rev` in `Cargo.toml` before assuming it - the pin moves as NexusZT lands changes.
 - Receipt kind codes must match the upstream `nexus-acp` registry: `VerifiedCook` is 6, `SafetyEvaluation` is 1; SAZN-only kinds live in the private range 100-106 because 2 and 3 are upstream `Observation`/`AuditGap` (ADR-0027). Never renumber a shipped code.
 - `sazn-mcp` is a stdio MCP server exposing only public-crate tools. A tool that would need KKG/safety knowledge must call the `sazn-server` HTTP API - never link the secret crates. It is covered by both client gate rules in `xtask/src/arch.rs` (ADR-0028).
 - `sazn-client` also compiles for mobile targets (`cargo check -p sazn-client --target aarch64-linux-android` / `aarch64-apple-ios`); the FFI adapter and native UI are not in this repo.
