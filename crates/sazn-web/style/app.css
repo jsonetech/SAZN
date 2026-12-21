@@ -649,6 +649,10 @@ main {
   border-radius: var(--radius-control);
 }
 
+.safety-snapshot__terms {
+  margin: 0;
+}
+
 .safety-snapshot__item dt {
   color: var(--text-muted);
 }

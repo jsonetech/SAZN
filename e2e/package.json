@@ -1,0 +1,13 @@
+{
+  "name": "sazn-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser end-to-end tests for the SAZN SSR preview harness.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.1"
+  }
+}
