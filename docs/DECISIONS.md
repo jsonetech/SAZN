@@ -53,6 +53,7 @@ ADR cortos. Contexto → Decisión → Consecuencias. Toda suposición o conflic
 - **Contexto:** `cargo check` avisa por deps del workspace aún no consumidas (37 avisos en R0).
 - **Decisión:** mantenerlas: llegan con las fases siguientes. Son warnings de Cargo, no errores.
 - **Consecuencias:** ruido esperado hasta que cada crate las consuma.
+- **Actualización (2026-12-21):** a pedido del usuario se corrigieron todos los warnings: las 9 deps del workspace sin uso se eliminaron del `Cargo.toml` raíz y se re-agregan con versión verificada cuando una fase las consuma. El único aviso restante es el de futuro rechazo de `proc-macro-error2 v2.0.1`, transitivo de `leptos_macro`/`reactive_stores_macro`/`syn_derive` - no corregible desde este repo. `ci: OK`.
 
 ## ADR-0011 · `deny.toml` propio
 - **Contexto:** sin configuración, `cargo deny check licenses` rechaza todas las licencias (allowlist vacía por defecto).

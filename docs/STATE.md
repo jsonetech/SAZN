@@ -48,7 +48,7 @@
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
-  - 9 warnings de Cargo por deps del workspace aún no usadas (esperado; ver ADR-0010), re-verificado el 2026-12-21: `aws-lc-rs`, `criterion`, `gloo-timers`, `insta`, `jsonwebtoken`, `leptos_axum`, `leptos_router`, `rexie`, `zeroize` (más el aviso de futuro rechazo de `proc-macro-error2 v2.0.1`, que es una dependencia transitiva ajena al workspace)
+  - Sin warnings de Cargo del workspace desde 2026-12-21: se eliminaron del `Cargo.toml` raíz las 9 deps sin uso (`aws-lc-rs`, `criterion`, `gloo-timers`, `insta`, `jsonwebtoken`, `leptos_axum`, `leptos_router`, `rexie`, `zeroize`); se re-agregan con versión verificada cuando una fase las consuma (ADR-0010 actualizado). Queda solo el aviso de futuro rechazo de `proc-macro-error2 v2.0.1`, transitivia de los macros de Leptos, ajena al workspace
   - KKG: el plural catalán `ous` no resuelve (stem por debajo de `MIN_PLURAL_STEM_LEN`); evals: set dorado semilla de 12 recetas vs 200 por versión de modelo que exige EVALS.md
   - R10: Playwright/axe no instalados (cobertura equivalente vía SSR markup + ARIA), wiring `leptos_axum` en el servidor, lints de tokens/DOM (stylelint RS-D11, glass RS-D01, superficie RS-D06), script de superellipse e instantáneas `insta` pendientes
   - R11: IndexedDB (`rexie`) sin conectar (store detrás de `CookSessionStore`), E2E real de navegador (Playwright/axe, modo avión) no ejecutable acá; wake lock/timers/resume cubiertos solo por tests de lógica/SSR
