@@ -2330,7 +2330,7 @@ checksum = "60993920e071b0c9b66f14e2b32740a4e27ffc82854dcd72035887f336a09a28"
 [[package]]
 name = "nexus-acp"
 version = "0.1.0"
-source = "git+https://github.com/jsonetech/NexusZT?rev=7ecc7b4#7ecc7b44f819550abedb3bdae0d04e4a002836dc"
+source = "git+https://github.com/jsonetech/NexusZT?rev=bb21068#bb21068495040d2f4db45e88c88f6c0dc65673ad"
 dependencies = [
  "ed25519-dalek",
  "serde",

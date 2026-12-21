@@ -23,6 +23,7 @@ pub mod policy;
 pub mod realtime;
 pub mod reviews;
 pub mod router;
+pub mod safety_evaluation;
 pub mod ssrf;
 pub mod state;
 pub mod tally;

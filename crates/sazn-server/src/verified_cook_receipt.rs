@@ -40,22 +40,19 @@
 //! identifiers. Without the token the endpoint keeps recording the Verified
 //! Cook row without a receipt, and the response carries no receipt fields.
 //!
-//! What still has no caller, and why:
+//! What remains pending, and why:
 //!
-//! - The evaluate endpoint is provisional (`pending_engine_wiring`): no
-//!   production path stores `recipes.safety_evaluation`,
-//!   `safety_engine_version`, `safety_knowledge_version` or
-//!   `safety_receipt_id`, so [`crate::constraints::record_evaluation_snapshot`]
-//!   stays callerless. Stamping the current constraint snapshot onto an older
-//!   stored evaluation would claim it read constraints it never saw; the
-//!   snapshot must be written by the engine in the same transaction as the
-//!   evaluation, so wiring it from the stub would be wrong, not just
-//!   incomplete.
 //! - `NexusZT`'s `POST /v1/acp/receipt` exists upstream and its registry now
 //!   admits `VerifiedCook` as code `6` ([`ReceiptKind::VerifiedCook`]); SAZN's
 //!   other kinds stay in the private code range `100+` until upstream admits
 //!   them. This client already speaks the endpoint's actual request and
 //!   response shapes.
+//!
+//! The stored evaluation this module reads has a production writer since
+//! [`crate::safety_evaluation`]: the evaluate endpoint stores the verdict, its
+//! engine and knowledge versions, its constraint snapshot and its sealed
+//! safety receipt id in one transaction (`recipes.safety_receipt_id`,
+//! migration 0008).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -453,7 +450,7 @@ async fn reserve_session(
 }
 
 /// Decodes a 32-byte hash from its 64 hex characters.
-fn decode_hash_hex(value: &str) -> Option<[u8; 32]> {
+pub(crate) fn decode_hash_hex(value: &str) -> Option<[u8; 32]> {
     let bytes = value.as_bytes();
     if bytes.len() != 64 {
         return None;

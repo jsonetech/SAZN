@@ -1,6 +1,6 @@
 # STATE
 
-- Fase actual: servidor MCP en Rust (`sazn-mcp`) en `feat/mcp-server` | Última verificación: 2026-12-22
+- Fase actual: escritor de producción de safety_evaluate en `feat/safety-evaluate-writer` | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
@@ -34,14 +34,15 @@
   - Probe móvil (2026-12-21): `cargo check -p sazn-client` compila para `aarch64-linux-android` y `aarch64-apple-ios` (check only; sin linkeo, FFI ni UI nativa)
   - Alineación de kinds (2026-12-21): `ReceiptKind::VerifiedCook` = 6 (el código del registro upstream de `nexus-acp`, admitido en NexusZT PR #59), kinds propios de SAZN movidos al rango privado 100-106 para no colisionar con el registro upstream (2 = Observation, 3 = AuditGap), pin `nexus-acp` a `7ecc7b4`; `ci: OK` (ADR-0027)
   - Los seis comandos del Definition of Done pasan (`ci: OK`)
+  - Escritor de producción de safety_evaluate (2026-12-21): `sazn-server::safety_evaluation` evalúa con el motor sobre restricciones realmente leídas, persiste veredicto + versiones + receipt id + `constraints_snapshot_at` en una transacción y sella vía `ReceiptSealer` (kind SafetyEvaluation); fail-closed 404/422/409/RECEIPT_NOT_SEALED; 733 tests del workspace, suite Postgres 41/41 (ADR-0029); pin `nexus-acp` `bb21068`
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Commit de la alineación de kinds en main; pendientes: rexie bloqueado por red, E2E de navegador, decisiones de producto
+  - Commit de `feat/safety-evaluate-writer`; pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de navegador, decisiones de producto
 - Bloqueos / dudas abiertas:
   - ADR-0003 licencia final (humano)
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0027
+  - ADR-0001 … ADR-0029
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
@@ -56,5 +57,5 @@
   - R16: Stripe live nunca llamado (solo fake transport); precios/price IDs, período de gracia (hoy solo active/trialing dan Plus), nombres de rutas y URLs de redirect son decisiones de producto abiertas; impuestos/facturas/dunning son trabajo operativo fuera del repo
   - R17: socket Live API del proveedor no implementado (protocolo no documentado en el repo; solo máquina de estados y cliente de token tras traits); ruta `/login` OIDC y siembra de sesión son configuración de deploy
   - R18: E2E de navegador del fetch real y del formulario de review sin JS no ejecutables acá; rexie/IndexedDB sigue bloqueado por falta del crate
-  - Verified Cook: `completed`/`feedback_present` derivan de la sesión persistida (ADR-0018), pero el mirror web no envía nada hasta que converjan los ids de receta (referencia = UUID de receta); hogar y membresía modelados en servidor (ADR-0019) e identidad miembro↔veredicto por `member_ref` (ADR-0020), pero las restricciones del miembro se persisten con su instante de modificación (ADR-0021), y la evaluación del motor aún no está cableada (`/api/safety/evaluate` sin caller de `record_evaluation_snapshot`); el chequeo no está serializado contra mutaciones concurrentes de membresía; E2E de navegador del mirror pendiente
-  - Verified cook receipt: `issue()` ya tiene caller de producción (`POST /api/verified-cooks` con sealer configurado, ADR-0026) y el kind `VerifiedCook` quedó admitido upstream como código 6 (ADR-0027); persistencia de la evaluación con `safety_receipt_id`/`constraints_snapshot_at` sigue sin caller (`/api/safety/evaluate` es stub)
+  - Verified Cook: `completed`/`feedback_present` derivan de la sesión persistida (ADR-0018), pero el mirror web no envía nada hasta que converjan los ids de receta (referencia = UUID de receta); hogar y membresía modelados en servidor (ADR-0019) e identidad miembro↔veredicto por `member_ref` (ADR-0020), pero las restricciones del miembro se persisten con su instante de modificación (ADR-0021) y la evaluación del motor ya se computa y persiste desde `/api/safety/evaluate` (ADR-0029), aunque el sealer contra el sidecar NexusZT vivo sigue pendiente; el chequeo no está serializado contra mutaciones concurrentes de membresía; E2E de navegador del mirror pendiente
+  - Verified cook receipt: `issue()` ya tiene caller de producción (`POST /api/verified-cooks` con sealer configurado, ADR-0026) y el kind `VerifiedCook` quedó admitido upstream como código 6 (ADR-0027); la evaluación con `safety_receipt_id`/`constraints_snapshot_at` ya se persiste desde `/api/safety/evaluate` (ADR-0029); el sealer contra el sidecar NexusZT vivo sigue pendiente
