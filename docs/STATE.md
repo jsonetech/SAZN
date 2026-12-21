@@ -2,6 +2,7 @@
 
 - Fase actual: rama `feat/high-value-batch` - R37, tanda de mejoras de alto valor (mutantes, geiger, encoding_rs, nextest, httpmock, insta, machete), verificada con `ci: OK`; pendiente de entrega (PR a main) al momento de escribir esto | Última verificación: 2026-12-21
 - Hecho y VERIFICADO:
+  - Licencias (2026-12-21): estructura decidida por el humano y verificada - `LICENSE` = BUSL-1.1 (texto oficial MariaDB/SPDX; Licensor `jsonetech`; Additional Use Grant: no productivo/no comercial permitido; Change Date 2030-12-21; Change License Apache-2.0), workspace `license = "BUSL-1.1"`, `sazn-receipt`/`sazn-client`/`sazn-mcp` con `license = "Apache-2.0"` explícito, `LICENSE-APACHE`/`LICENSE-MIT` conservados como históricos, `deny.toml` permite BUSL-1.1; `cargo check --workspace --locked`, `xtask arch`, `cargo deny` y `ci: OK` (ADR-0003 resuelto); punto legal abierto: el cierre de dependencias de los crates Apache (sazn-core, sazn-proto son BUSL) requiere revisión legal; rama `feat/license-structure`
   - R0: workspace, `/docs`, `deny.toml`, CI local (`scripts/ci.ps1`)
   - R1: `xtask/src/arch.rs` con las 7 reglas; `sazn-core` vacío compila a wasm32 sin std
   - R2: `sazn-core::quant` (`ConfidenceBp`, `CentiStars`, `Quantity`, `MicroUsd`, `DeciCelsius`, `Seconds`, `MilliUnit`, `EpochSecs`, `EpochMs`) con 40 fixtures, round-trip serde y `canonical_strict` sobre un payload de prueba
@@ -42,9 +43,9 @@
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
-  - Entrega de `feat/high-value-batch` (PR a main); después, la estructura de licencias pendiente (BUSL-1.1 + Apache-2.0 para `sazn-receipt`/`sazn-client`/`sazn-mcp`). Pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de interacción, decisiones de producto
+  - Entrega de `feat/high-value-batch` (PR a main). Pendientes: sidecar NexusZT vivo, rexie bloqueado por red, E2E de interacción, decisiones de producto
 - Bloqueos / dudas abiertas:
-  - ADR-0003 licencia final (humano)
+  - Ninguno
 - Decisiones nuevas (→ DECISIONS.md):
   - ADR-0001 … ADR-0033
 - Comandos que pasan:
