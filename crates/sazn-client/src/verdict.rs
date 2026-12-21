@@ -247,6 +247,7 @@ mod tests {
         SafetyEvaluation {
             by_member: vec![MemberVerdict {
                 member_alias: "Ana".to_owned(),
+                member_ref: Some([1; 32]),
                 status,
                 confidence_bp: ConfidenceBp::CERTAIN,
                 reasons: vec![SafetyReason::new(SafetyReasonCode::AllergenPresent)],

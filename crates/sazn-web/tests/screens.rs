@@ -91,6 +91,7 @@ fn cook_safety() -> CookSafety {
     let evaluation = SafetyEvaluation {
         by_member: vec![MemberVerdict {
             member_alias: "Ana".to_string(),
+            member_ref: Some([1; 32]),
             status: SafetyStatus::Warning,
             confidence_bp: ConfidenceBp::CERTAIN,
             reasons: vec![SafetyReason::with_allergen(
@@ -174,6 +175,7 @@ fn sample_detail(status: SafetyStatus, rts: RtsLabel, freshness: VerdictFreshnes
         evaluation: Some(SafetyEvaluation {
             by_member: vec![MemberVerdict {
                 member_alias: "Ana".to_string(),
+                member_ref: Some([1; 32]),
                 status,
                 confidence_bp: ConfidenceBp::CERTAIN,
                 reasons: vec![SafetyReason::with_allergen(

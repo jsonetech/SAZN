@@ -141,6 +141,16 @@ impl VerdictFreshness {
 pub struct MemberVerdict {
     /// Alias of the member, for the UI only.
     pub member_alias: String,
+    /// Pseudonymous reference of the household member this verdict was
+    /// computed for (SAFETY.md section 8: a hash, never the account id in
+    /// clear).
+    ///
+    /// It is what lets the server attribute a stored verdict to one member and
+    /// recompute the set for the current household. `None` only appears in
+    /// evaluations stored before member identity existed (the field defaults
+    /// for compatibility); such an evaluation never verifies a Verified Cook.
+    #[serde(default)]
+    pub member_ref: Option<[u8; 32]>,
     /// Three-state outcome computed by the server.
     pub status: SafetyStatus,
     /// Weakest-link confidence of the evaluated data.
@@ -261,6 +271,7 @@ mod tests {
     fn member(alias: &str, status: SafetyStatus) -> MemberVerdict {
         MemberVerdict {
             member_alias: alias.into(),
+            member_ref: Some([1; 32]),
             status,
             confidence_bp: ConfidenceBp::CERTAIN,
             reasons: vec![SafetyReason::new(SafetyReasonCode::UnresolvedIngredient)],
@@ -358,6 +369,7 @@ mod tests {
     fn reason_codes_are_deduplicated_in_order() {
         let verdict = MemberVerdict {
             member_alias: "Ana".into(),
+            member_ref: Some([2; 32]),
             status: SafetyStatus::Warning,
             confidence_bp: ConfidenceBp::CERTAIN,
             reasons: vec![
@@ -373,6 +385,32 @@ mod tests {
                 SafetyReasonCode::LowConfidence
             ]
         );
+    }
+
+    #[test]
+    fn member_ref_is_optional_for_stored_evaluations() {
+        // Evaluations stored before member identity existed lack the field:
+        // they still deserialize (the UI can show them) but carry no identity.
+        let legacy = serde_json::json!({
+            "member_alias": "Ana",
+            "status": "safe",
+            "confidence_bp": 10_000,
+            "reasons": [],
+        });
+        let Ok(verdict) = serde_json::from_value::<MemberVerdict>(legacy) else {
+            unreachable!("legacy verdict must deserialize");
+        };
+        assert_eq!(verdict.member_ref, None);
+        // A verdict with identity round-trips it.
+        let member = member("Ana", SafetyStatus::Safe);
+        let Ok(json) = serde_json::to_string(&member) else {
+            unreachable!("verdict must serialize");
+        };
+        assert!(json.contains("\"member_ref\""));
+        let Ok(back) = serde_json::from_str::<MemberVerdict>(&json) else {
+            unreachable!("verdict must deserialize");
+        };
+        assert_eq!(back, member);
     }
 
     #[test]

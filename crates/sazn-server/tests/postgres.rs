@@ -22,7 +22,7 @@ use sazn_server::billing::{BillingService, BillingSettings, PriceCatalog};
 use sazn_server::config::{AppConfig, Redacted};
 use sazn_server::credits::{append_entry, load_account, LedgerEntry, LedgerKind};
 use sazn_server::db;
-use sazn_server::households::MAX_HOUSEHOLD_MEMBERS;
+use sazn_server::households::{member_ref, MAX_HOUSEHOLD_MEMBERS};
 use sazn_server::layers::rate_limit::RateLimitState;
 use sazn_server::policy::PolicyEngine;
 use sazn_server::realtime::Notifier;
@@ -515,6 +515,28 @@ fn delete_account_request() -> Result<Request<Body>, Box<dyn Error>> {
         .body(Body::empty())?)
 }
 
+/// Posts one Verified Cook through the router; returns the status and the
+/// problem code of a refusal.
+async fn post_cook(
+    state: &Arc<AppState>,
+    recipe_id: Uuid,
+    cook_session_id: Uuid,
+) -> Result<(StatusCode, Option<String>), Box<dyn Error>> {
+    let response = router(Arc::clone(state))
+        .oneshot(verified_cook_request(recipe_id, cook_session_id, 450)?)
+        .await?;
+    let status = response.status();
+    if status == StatusCode::CREATED {
+        return Ok((status, None));
+    }
+    let problem = response_json(response).await?;
+    let code = problem
+        .pointer("/code")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Ok((status, code))
+}
+
 /// One authenticated Verified Cook request.
 fn verified_cook_request(
     recipe_id: Uuid,
@@ -559,12 +581,44 @@ async fn export_of(pool: &PgPool, uid: &str) -> Result<serde_json::Value, Box<dy
     response_json(response).await
 }
 
-/// One stored safety evaluation with `members` verdicts in `status`.
-fn all_safe_evaluation_with(status: SafetyStatus, members: usize) -> serde_json::Value {
+/// One stored safety evaluation for `household`: every current member is
+/// attributed by its derived reference and gets `status`.
+async fn household_evaluation(
+    pool: &PgPool,
+    household: Uuid,
+    status: SafetyStatus,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    household_evaluation_at(pool, household, status, None).await
+}
+
+/// Same, with an explicit evaluation instant (staleness tests) instead of the
+/// database clock read after the membership rows exist.
+async fn household_evaluation_at(
+    pool: &PgPool,
+    household: Uuid,
+    status: SafetyStatus,
+    evaluated_at_epoch_s: Option<i64>,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    let members: Vec<String> = sqlx::query_scalar(
+        "SELECT uid FROM household_members WHERE household_id = $1 ORDER BY uid",
+    )
+    .bind(household)
+    .fetch_all(pool)
+    .await?;
+    let evaluated_at_epoch_s: i64 = match evaluated_at_epoch_s {
+        Some(at) => at,
+        None => {
+            sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM now())::bigint")
+                .fetch_one(pool)
+                .await?
+        }
+    };
     let evaluation = SafetyEvaluation {
-        by_member: (0..members)
-            .map(|index| MemberVerdict {
-                member_alias: format!("Member {index}"),
+        by_member: members
+            .iter()
+            .map(|uid| MemberVerdict {
+                member_alias: uid.clone(),
+                member_ref: Some(member_ref(household, uid)),
                 status,
                 confidence_bp: ConfidenceBp::CERTAIN,
                 reasons: Vec::new(),
@@ -572,15 +626,10 @@ fn all_safe_evaluation_with(status: SafetyStatus, members: usize) -> serde_json:
             .collect(),
         rts: RtsLabel::Verified,
         freshness: VerdictFreshness::Fresh,
-        evaluated_at_epoch_s: 1_700_000_000,
+        evaluated_at_epoch_s,
         engine_version: "1.0.0".to_owned(),
     };
-    serde_json::to_value(evaluation).unwrap_or(serde_json::Value::Null)
-}
-
-/// One stored safety evaluation with a single member in `status`.
-fn all_safe_evaluation(status: SafetyStatus) -> serde_json::Value {
-    all_safe_evaluation_with(status, 1)
+    Ok(serde_json::to_value(evaluation)?)
 }
 
 /// Stores `evaluation` as the recipe's cached safety evaluation.
@@ -1301,7 +1350,12 @@ async fn verified_cooks_are_recorded_by_the_server_under_the_caller() -> Result<
     let uid = format!("test-{}", Uuid::new_v4());
     let household = Uuid::new_v4();
     let recipe_id = seed_user_recipe(&pool, &uid, "Verified", Some(household)).await?;
-    set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    set_evaluation(
+        &pool,
+        recipe_id,
+        household_evaluation(&pool, household, SafetyStatus::Safe).await?,
+    )
+    .await?;
     let state = app_state(&pool, &uid)?;
 
     // A finished cook session is the only source of completion and feedback.
@@ -1343,7 +1397,8 @@ async fn verified_cooks_are_recorded_by_the_server_under_the_caller() -> Result<
 
     // Warning or unknown safety never verifies a cook (the golden rule).
     for safety in [SafetyStatus::Warning, SafetyStatus::Unknown] {
-        set_evaluation(&pool, recipe_id, all_safe_evaluation(safety)).await?;
+        let evaluation = household_evaluation(&pool, household, safety).await?;
+        set_evaluation(&pool, recipe_id, evaluation).await?;
         let session = insert_cook_session(
             &pool,
             &uid,
@@ -1356,9 +1411,10 @@ async fn verified_cooks_are_recorded_by_the_server_under_the_caller() -> Result<
     }
 
     // A recipe without a household cannot produce a Verified Cook.
-    set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    let covering = household_evaluation(&pool, household, SafetyStatus::Safe).await?;
+    set_evaluation(&pool, recipe_id, covering.clone()).await?;
     let homeless = seed_recipe(&pool, &uid, "Homeless", None).await?;
-    set_evaluation(&pool, homeless, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    set_evaluation(&pool, homeless, covering).await?;
     let session = insert_cook_session(
         &pool,
         &uid,
@@ -1372,12 +1428,13 @@ async fn verified_cooks_are_recorded_by_the_server_under_the_caller() -> Result<
     // Another account's recipe, and an unknown one, are not addressable. The
     // session is the caller's own, so only the recipe check refuses.
     let stranger_uid = format!("test-{}", Uuid::new_v4());
+    let stranger_household = Uuid::new_v4();
     let stranger_recipe =
-        seed_user_recipe(&pool, &stranger_uid, "Stranger", Some(Uuid::new_v4())).await?;
+        seed_user_recipe(&pool, &stranger_uid, "Stranger", Some(stranger_household)).await?;
     set_evaluation(
         &pool,
         stranger_recipe,
-        all_safe_evaluation(SafetyStatus::Safe),
+        household_evaluation(&pool, stranger_household, SafetyStatus::Safe).await?,
     )
     .await?;
     let session = insert_cook_session(
@@ -1422,7 +1479,7 @@ async fn household_membership_gates_verified_cooks() -> Result<(), Box<dyn Error
     set_evaluation(
         &pool,
         recipe_id,
-        all_safe_evaluation_with(SafetyStatus::Safe, 2),
+        household_evaluation(&pool, household, SafetyStatus::Safe).await?,
     )
     .await?;
 
@@ -1483,8 +1540,14 @@ async fn household_membership_gates_verified_cooks() -> Result<(), Box<dyn Error
         .await?;
     assert_eq!(stored, 0);
 
-    // An evaluation that no longer covers every member refuses the cook.
-    set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    // An evaluation older than the household data refuses the cook: it may
+    // describe an older membership even when the member set still matches.
+    set_evaluation(
+        &pool,
+        recipe_id,
+        household_evaluation_at(&pool, household, SafetyStatus::Safe, Some(1_700_000_000)).await?,
+    )
+    .await?;
     let session = insert_cook_session(
         &pool,
         &member,
@@ -1495,16 +1558,116 @@ async fn household_membership_gates_verified_cooks() -> Result<(), Box<dyn Error
     let response = router(app_state(&pool, &member)?)
         .oneshot(verified_cook_request(recipe_id, session, 400)?)
         .await?;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     let problem = response_json(response).await?;
     assert_eq!(
         problem.pointer("/code"),
-        Some(&serde_json::json!("SAFETY_NOT_VERIFIED"))
+        Some(&serde_json::json!("COOK_NOT_VERIFIED"))
     );
 
     cleanup_account(&pool, &owner).await?;
     cleanup_account(&pool, &member).await?;
     cleanup_account(&pool, &outsider).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn member_changes_after_the_evaluation_refuse_verified_cooks() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let owner = format!("test-{}", Uuid::new_v4());
+    let first = format!("test-{}", Uuid::new_v4());
+    let second = format!("test-{}", Uuid::new_v4());
+    let household = seed_household(&pool, &owner).await?;
+    add_household_member(&pool, household, &first).await?;
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Second member')")
+        .bind(&second)
+        .execute(&pool)
+        .await?;
+    let recipe_id = seed_recipe(&pool, &owner, "Shared", Some(household)).await?;
+    let state = app_state(&pool, &owner)?;
+
+    // The evaluation covers {owner, first}; the household then swaps `first`
+    // for `second`, same size. A count check would pass; identity must not.
+    set_evaluation(
+        &pool,
+        recipe_id,
+        household_evaluation(&pool, household, SafetyStatus::Safe).await?,
+    )
+    .await?;
+    sqlx::query("DELETE FROM household_members WHERE household_id = $1 AND uid = $2")
+        .bind(household)
+        .bind(&first)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO household_members (household_id, uid, role) VALUES ($1, $2, 'member')",
+    )
+    .bind(household)
+    .bind(&second)
+    .execute(&pool)
+    .await?;
+    let session = insert_cook_session(
+        &pool,
+        &owner,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    let (status, code) = post_cook(&state, recipe_id, session).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(code.as_deref(), Some("COOK_NOT_VERIFIED"));
+    let stored: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE recipe_id = $1")
+            .bind(recipe_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, 0, "a refused cook is never stored");
+
+    // An added member refuses the same way, and a matching re-evaluation
+    // accepts the same session (nothing was consumed).
+    let matching = household_evaluation(&pool, household, SafetyStatus::Safe).await?;
+    set_evaluation(&pool, recipe_id, matching).await?;
+    sqlx::query(
+        "INSERT INTO household_members (household_id, uid, role) VALUES ($1, $2, 'member')",
+    )
+    .bind(household)
+    .bind(&first)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        post_cook(&state, recipe_id, session).await?.0,
+        StatusCode::CONFLICT
+    );
+    let matching = household_evaluation(&pool, household, SafetyStatus::Safe).await?;
+    set_evaluation(&pool, recipe_id, matching).await?;
+    assert_eq!(
+        post_cook(&state, recipe_id, session).await?.0,
+        StatusCode::CREATED
+    );
+
+    // A removed member refuses too.
+    sqlx::query("DELETE FROM household_members WHERE household_id = $1 AND uid = $2")
+        .bind(household)
+        .bind(&first)
+        .execute(&pool)
+        .await?;
+    let session = insert_cook_session(
+        &pool,
+        &owner,
+        recipe_id,
+        SessionSeed::finished(0).with_feedback(),
+    )
+    .await?;
+    assert_eq!(
+        post_cook(&state, recipe_id, session).await?.0,
+        StatusCode::CONFLICT
+    );
+
+    cleanup_account(&pool, &owner).await?;
+    cleanup_account(&pool, &first).await?;
+    cleanup_account(&pool, &second).await?;
     Ok(())
 }
 
@@ -2165,8 +2328,14 @@ async fn verified_cook_facts_come_from_the_persisted_session() -> Result<(), Box
         return Ok(());
     };
     let uid = format!("test-{}", Uuid::new_v4());
-    let recipe_id = seed_user_recipe(&pool, &uid, "Session Gate", Some(Uuid::new_v4())).await?;
-    set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    let household = Uuid::new_v4();
+    let recipe_id = seed_user_recipe(&pool, &uid, "Session Gate", Some(household)).await?;
+    set_evaluation(
+        &pool,
+        recipe_id,
+        household_evaluation(&pool, household, SafetyStatus::Safe).await?,
+    )
+    .await?;
     set_content(&pool, recipe_id, steps_content(1)).await?;
     let app = router(app_state(&pool, &uid)?);
 
