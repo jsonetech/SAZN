@@ -60,6 +60,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/voice/live-token", post(handlers::voice_live_token))
         .route("/api/tts/speech", post(handlers::tts_speech))
         .route("/api/reviews", post(crate::reviews::create_review))
+        .route(
+            "/api/verified-cooks",
+            post(crate::verified_cooks::create_verified_cook),
+        )
         .route("/api/stripe/webhook", post(handlers::stripe_webhook))
         .route("/api/billing/checkout", post(handlers::billing_checkout))
         .route("/api/billing/portal", post(handlers::billing_portal))

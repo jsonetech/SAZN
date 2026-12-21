@@ -19,7 +19,7 @@ pub mod voice;
 pub use billing::{CheckoutCreated, CheckoutRequest, PortalCreated};
 pub use recipe::{
     Difficulty, HouseholdSafety, Ingredient, RecipeDetail, RecipeId, RecipeMetadata, RecipeSummary,
-    Review, ReviewDraft, ReviewSummary, ScalingHint, Step,
+    Review, ReviewDraft, ReviewEligibility, ReviewSummary, ScalingHint, Step,
 };
 pub use safety::{
     MemberVerdict, RtsLabel, SafetyEvaluation, SafetyReason, SafetyReasonCode, SafetyStatus,

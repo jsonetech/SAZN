@@ -14,8 +14,8 @@ use sazn_core::quantity::Culinary;
 use sazn_core::quantity::Quantity;
 use sazn_proto::{
     Difficulty, HouseholdSafety, Ingredient, MemberVerdict, RecipeDetail, RecipeMetadata,
-    RecipeSummary, Review, ReviewSummary, RtsLabel, SafetyEvaluation, SafetyReason,
-    SafetyReasonCode, SafetyStatus, ScalingHint, Step, VerdictFreshness,
+    RecipeSummary, Review, ReviewEligibility, ReviewSummary, RtsLabel, SafetyEvaluation,
+    SafetyReason, SafetyReasonCode, SafetyStatus, ScalingHint, Step, VerdictFreshness,
 };
 
 use sazn_web::app::PageData;
@@ -190,6 +190,18 @@ fn sample_detail(status: SafetyStatus, rts: RtsLabel, freshness: VerdictFreshnes
             average: CentiStars::new(450).ok(),
             count: 2,
         },
+        review: ReviewEligibility {
+            recipe_ref: "8f14e45f-ceea-467f-8d1a-1b2c3d4e5f60".to_string(),
+            can_review: true,
+        },
+    }
+}
+
+/// Server review eligibility, as the recipe detail would carry it.
+fn eligibility(can_review: bool) -> ReviewEligibility {
+    ReviewEligibility {
+        recipe_ref: "8f14e45f-ceea-467f-8d1a-1b2c3d4e5f60".to_string(),
+        can_review,
     }
 }
 
@@ -487,7 +499,7 @@ fn review_covers_six_states_in_three_locales() {
                         state=state.clone()
                         recipe_id=RecipeId(1)
                         recipe_title="Crema catalana".to_string()
-                        can_review=true
+                        eligibility=eligibility(true)
                         summary=ReviewSummary { average: CentiStars::new(400).ok(), count: 1 }
                         reviews=reviews.clone()
                         selected_rating=None
@@ -510,7 +522,7 @@ fn review_form_works_without_javascript_and_requires_a_cook() {
                 state=ScreenState::Content
                 recipe_id=RecipeId(1)
                 recipe_title="Crema catalana".to_string()
-                can_review=true
+                eligibility=eligibility(true)
                 summary=ReviewSummary { average: None, count: 0 }
                 reviews=vec![]
                 selected_rating=None
@@ -519,6 +531,11 @@ fn review_form_works_without_javascript_and_requires_a_cook() {
     });
     assert!(form.contains("method=\"post\""), "{form}");
     assert!(form.contains("action=\"/api/reviews\""), "{form}");
+    // The form submits the server reference of the recipe, never a guessed id.
+    assert!(
+        form.contains("name=\"recipe_id\" value=\"8f14e45f-ceea-467f-8d1a-1b2c3d4e5f60\""),
+        "{form}"
+    );
     assert!(form.contains("type=\"radio\""), "{form}");
     assert!(form.contains("aria-label=\"1 de 5 estrellas\""), "{form}");
     // The group is required and the text is bounded by the server cap.
@@ -531,7 +548,7 @@ fn review_form_works_without_javascript_and_requires_a_cook() {
                 state=ScreenState::Content
                 recipe_id=RecipeId(1)
                 recipe_title="Crema catalana".to_string()
-                can_review=false
+                eligibility=eligibility(false)
                 summary=ReviewSummary { average: None, count: 0 }
                 reviews=vec![]
                 selected_rating=None
@@ -543,6 +560,35 @@ fn review_form_works_without_javascript_and_requires_a_cook() {
         "{blocked}"
     );
     assert!(!blocked.contains("<form"), "{blocked}");
+}
+
+#[test]
+fn local_cooking_progress_never_enables_the_review_form() {
+    // The gate is the server's eligibility. A local hint may be shown, but
+    // with `can_review == false` the form stays hidden.
+    let hinted = render(Locale::Es, || {
+        view! {
+            <ReviewScreen
+                state=ScreenState::Content
+                recipe_id=RecipeId(1)
+                recipe_title="Crema catalana".to_string()
+                eligibility=eligibility(false)
+                local_progress_hint=true
+                summary=ReviewSummary { average: None, count: 0 }
+                reviews=vec![]
+                selected_rating=None
+            />
+        }
+    });
+    assert!(
+        hinted.contains("data-testid=\"review-local-hint\""),
+        "{hinted}"
+    );
+    assert!(
+        hinted.contains("data-testid=\"review-requires-cook\""),
+        "{hinted}"
+    );
+    assert!(!hinted.contains("<form"), "{hinted}");
 }
 
 #[test]
@@ -563,7 +609,7 @@ fn full_documents_render_every_route_in_three_locales() {
         PageData::Review {
             recipe_id: RecipeId(1),
             recipe_title: "Crema catalana".to_string(),
-            can_review: true,
+            eligibility: eligibility(true),
             summary: ReviewSummary {
                 average: CentiStars::new(450).ok(),
                 count: 2,

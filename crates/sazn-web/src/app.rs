@@ -3,7 +3,9 @@
 use leptos::prelude::*;
 use sazn_core::ids::RecipeId;
 use sazn_core::num::CentiStars;
-use sazn_proto::{Ingredient, RecipeDetail, RecipeSummary, Review, ReviewSummary, Step};
+use sazn_proto::{
+    Ingredient, RecipeDetail, RecipeSummary, Review, ReviewEligibility, ReviewSummary, Step,
+};
 
 use crate::cook::safety::CookSafety;
 use crate::cook::session::CookSession;
@@ -37,8 +39,8 @@ pub enum PageData {
         recipe_id: RecipeId,
         /// Title of the recipe.
         recipe_title: String,
-        /// Whether the household has a verified cook for it.
-        can_review: bool,
+        /// Server review eligibility, copied from `RecipeDetail::review`.
+        eligibility: ReviewEligibility,
         /// Aggregate rating.
         summary: ReviewSummary,
         /// Published reviews.
@@ -66,6 +68,25 @@ pub enum PageData {
 }
 
 impl PageData {
+    /// Review page for `detail`: the gate is the server's eligibility,
+    /// copied verbatim, so the UI cannot guess it from local state.
+    #[must_use]
+    pub fn review(
+        detail: &RecipeDetail,
+        summary: ReviewSummary,
+        reviews: Vec<Review>,
+        selected_rating: Option<CentiStars>,
+    ) -> Self {
+        Self::Review {
+            recipe_id: detail.summary.id,
+            recipe_title: detail.summary.title.clone(),
+            eligibility: detail.review.clone(),
+            summary,
+            reviews,
+            selected_rating,
+        }
+    }
+
     /// Navigation entry this page belongs to, if any.
     #[must_use]
     pub fn nav(&self) -> Option<NavItem> {
@@ -114,7 +135,7 @@ pub fn App(
         PageData::Review {
             recipe_id,
             recipe_title,
-            can_review,
+            eligibility,
             summary,
             reviews,
             selected_rating,
@@ -123,7 +144,7 @@ pub fn App(
                 state=state
                 recipe_id=recipe_id
                 recipe_title=recipe_title
-                can_review=can_review
+                eligibility=eligibility
                 summary=summary
                 reviews=reviews
                 selected_rating=selected_rating

@@ -1,9 +1,8 @@
 //! Review components: the write pane and the published list.
 
 use leptos::prelude::*;
-use sazn_core::ids::RecipeId;
 use sazn_core::num::CentiStars;
-use sazn_proto::{Review, ReviewDraft, ReviewSummary};
+use sazn_proto::{Review, ReviewDraft, ReviewEligibility, ReviewSummary};
 
 use crate::components::icon::{Icon, IconName};
 use crate::components::states::EmptyState;
@@ -14,20 +13,32 @@ use crate::i18n::{t_args, t_plural, tr, use_locale};
 ///
 /// The form posts to `POST /api/reviews` without JavaScript (the route
 /// requires the session bearer, which a plain form cannot send yet) and
-/// Leptos enhances it when hydrated. Only a household with a verified cook
-/// may review.
+/// Leptos enhances it when hydrated.
+///
+/// The gate is [`ReviewEligibility::can_review`], a server-owned value: a
+/// local cooking progress is rendered as a hint only and never enables the
+/// form.
 #[component]
 pub fn ReviewPane(
-    /// Recipe being reviewed.
-    recipe_id: RecipeId,
-    /// Whether the household has a verified cook for it.
-    can_review: bool,
+    /// Server review eligibility, from `RecipeDetail::review`.
+    eligibility: ReviewEligibility,
+    /// Local cooking progress, display only: it can never enable the form.
+    #[prop(default = false)]
+    local_progress_hint: bool,
     /// Rating already selected, if any.
     #[prop(default = None)]
     selected: Option<CentiStars>,
 ) -> impl IntoView {
-    if !can_review {
+    let hint = local_progress_hint.then(|| {
+        view! {
+            <p class="review-pane__hint data-small" data-testid="review-local-hint">
+                {tr("review.local_progress_hint")}
+            </p>
+        }
+    });
+    if !eligibility.can_review {
         return view! {
+            {hint}
             <p class="review-pane__requires" role="status" data-testid="review-requires-cook">
                 {tr("review.requires_cook")}
             </p>
@@ -59,6 +70,7 @@ pub fn ReviewPane(
         }
     });
     view! {
+        {hint}
         <form
             class="clay-panel review-pane"
             method="post"
@@ -67,7 +79,9 @@ pub fn ReviewPane(
             data-testid="review-pane"
         >
             <h2 id="review-pane-title" class="review-pane__title">{tr("review.rating_label")}</h2>
-            <input type="hidden" name="recipe_id" value=recipe_id.0.to_string()/>
+            // The server reference of the recipe: the only identity the review
+            // endpoint can match against a Verified Cook.
+            <input type="hidden" name="recipe_id" value=eligibility.recipe_ref/>
             <fieldset class="review-pane__rating">
                 <legend class="visually-hidden">{tr("review.rating_label")}</legend>
                 {stars.collect_view()}

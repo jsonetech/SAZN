@@ -1,0 +1,324 @@
+//! Verified Cooks: the server owns the fact that an account cooked a recipe.
+//!
+//! SOCIAL.md §1.2 defines a Verified Cook as `completed AND (every member
+//! SAFE) AND feedback_present AND household`. The review gate (`POST
+//! /api/reviews`, DESIGN A.5.3: only whoever has a Verified Cook may rate)
+//! asks this module; the UI only renders the answer.
+//!
+//! What the server checks when it records one:
+//!
+//! - the caller owns the recipe and the recipe is not soft-deleted;
+//! - the recipe belongs to a household (`recipes.household_id`): it is stored
+//!   as a hash, never as the id in clear;
+//! - the stored safety evaluation exists and every member is `SAFE`
+//!   ([`sazn_proto::SafetyEvaluation::all_members_safe`]), which excludes both
+//!   `WARNING` and `UNKNOWN`.
+//!
+//! What it cannot check yet, and why (documented, never silently trusted):
+//!
+//! - `completed`: Cook Mode runs offline in the client and no cook session is
+//!   persisted server-side, so completion is a client assertion.
+//! - `feedback_present`: feedback is collected in the client.
+//! - household membership: there is no household/member table, so the
+//!   recorded reference is the recipe's household and the caller's membership
+//!   in it cannot be verified. Only the recipe owner may record a cook until
+//!   that model exists.
+//!
+//! The account link is what the server does own: a cook always belongs to the
+//! authenticated caller, and the review gate only trusts rows of the caller.
+
+use std::sync::Arc;
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
+use sazn_core::num::CentiStars;
+use sazn_proto::ReviewEligibility;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::auth::AuthUser;
+use crate::error::AppError;
+use crate::state::AppState;
+
+/// Machine-readable code of the review gate refusal.
+pub const VERIFIED_COOK_REQUIRED: &str = "VERIFIED_COOK_REQUIRED";
+
+/// Machine-readable code of a cook refused because the recipe has no
+/// household.
+pub const HOUSEHOLD_REQUIRED: &str = "HOUSEHOLD_REQUIRED";
+
+/// Machine-readable code of a cook refused because the stored evaluation is
+/// missing or not all-`SAFE`.
+pub const SAFETY_NOT_VERIFIED: &str = "SAFETY_NOT_VERIFIED";
+
+/// Domain separator of the household reference hash.
+const HOUSEHOLD_REF_DOMAIN: &[u8] = b"sazn.household_ref.v1";
+
+/// What the client asserts when recording a cook.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VerifiedCookRequest {
+    /// Recipe that was cooked.
+    pub recipe_id: Uuid,
+    /// Post-cook rating in centi-stars (`100` = one star, `500` = five).
+    pub rating_centi: u16,
+    /// The cook finished (client assertion, see the module docs).
+    pub completed: bool,
+    /// The household left feedback (client assertion).
+    pub feedback_present: bool,
+}
+
+/// Confirmation of one recorded cook.
+#[derive(Debug, Clone, Serialize)]
+pub struct VerifiedCookResponse {
+    /// Record UUID.
+    pub id: Uuid,
+    /// Recipe it attests.
+    pub recipe_id: Uuid,
+    /// The review gate is open for this account and recipe.
+    pub can_review: bool,
+}
+
+/// Whether `uid` has a Verified Cook of `recipe_id`.
+///
+/// This is the review gate: it requires the full SOCIAL.md §1.2 conditions on
+/// the stored row, so a half-recorded cook never unlocks a review.
+///
+/// # Errors
+///
+/// Returns [`AppError::Database`] when Postgres fails.
+pub async fn has_verified_cook(
+    pool: &PgPool,
+    uid: &str,
+    recipe_id: Uuid,
+) -> Result<bool, AppError> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM verified_cooks \
+           WHERE uid = $1 AND recipe_id = $2 \
+             AND completed AND all_members_safe AND feedback_present)",
+    )
+    .bind(uid)
+    .bind(recipe_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(exists)
+}
+
+/// Server-owned review eligibility of `recipe_id` for `uid`.
+///
+/// The reference is the canonical UUID text of the recipe: the only recipe
+/// identity the server has. `sazn-core`'s numeric `RecipeId` and
+/// `recipes.id` have not converged yet (migration 0003's note).
+///
+/// # Errors
+///
+/// Returns [`AppError::Database`] when Postgres fails.
+pub async fn review_eligibility(
+    pool: &PgPool,
+    uid: &str,
+    recipe_id: Uuid,
+) -> Result<ReviewEligibility, AppError> {
+    Ok(ReviewEligibility {
+        recipe_ref: recipe_id.to_string(),
+        can_review: has_verified_cook(pool, uid, recipe_id).await?,
+    })
+}
+
+/// Records one Verified Cook (`POST /api/verified-cooks`).
+///
+/// # Errors
+///
+/// Returns `400` for a malformed body, a rating out of range or a cook that
+/// does not claim completion and feedback; `401` without a valid token; `403`
+/// when the recipe has no household or its evaluation is not all-`SAFE`;
+/// `404` when the account or the caller's recipe does not exist; and `503`
+/// when Postgres is unreachable.
+pub async fn create_verified_cook(
+    State(state): State<Arc<AppState>>,
+    AuthUser { subject }: AuthUser,
+    payload: Result<Json<VerifiedCookRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<VerifiedCookResponse>), AppError> {
+    let Json(request) = payload.map_err(|rejection| AppError::BadRequest {
+        detail: rejection.body_text(),
+    })?;
+    let response = record(&state.db, &subject, &request).await?;
+    tracing::info!(
+        uid = %subject,
+        recipe_id = %request.recipe_id,
+        "verified cook recorded"
+    );
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+/// Stores one Verified Cook of `uid` and returns the confirmation.
+///
+/// # Errors
+///
+/// Returns [`AppError::BadRequest`] for a rating out of range or a cook that
+/// does not claim completion and feedback, [`AppError::Forbidden`] when the
+/// server cannot verify the household or the all-`SAFE` evaluation,
+/// [`AppError::NotFound`] when the account or the caller's recipe does not
+/// exist, and [`AppError::Database`] when Postgres fails.
+pub async fn record(
+    pool: &PgPool,
+    uid: &str,
+    request: &VerifiedCookRequest,
+) -> Result<VerifiedCookResponse, AppError> {
+    let account_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE uid = $1)")
+            .bind(uid)
+            .fetch_one(pool)
+            .await?;
+    if !account_exists {
+        return Err(AppError::NotFound);
+    }
+    let rating = CentiStars::new(request.rating_centi).map_err(|_| AppError::BadRequest {
+        detail: format!(
+            "rating_centi must be an integer between 0 and {}",
+            CentiStars::MAX
+        ),
+    })?;
+    let rating_centi = i16::try_from(rating.value()).map_err(|_| AppError::BadRequest {
+        detail: "rating_centi does not fit the stored column".to_owned(),
+    })?;
+    if !request.completed || !request.feedback_present {
+        return Err(AppError::BadRequest {
+            detail: "completed and feedback_present must both be true: a Verified Cook \
+                     is a finished cook with feedback"
+                .to_owned(),
+        });
+    }
+    let row = sqlx::query(
+        "SELECT household_id, safety_evaluation FROM recipes \
+         WHERE id = $1 AND owner_uid = $2 AND deleted_at IS NULL",
+    )
+    .bind(request.recipe_id)
+    .bind(uid)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let household_id: Option<Uuid> = row.try_get("household_id")?;
+    let Some(household_id) = household_id else {
+        return Err(AppError::Forbidden {
+            code: HOUSEHOLD_REQUIRED,
+            detail: "the recipe has no household and a Verified Cook needs one".to_owned(),
+        });
+    };
+    let evaluation: Option<serde_json::Value> = row.try_get("safety_evaluation")?;
+    if !evaluation_is_all_safe(evaluation.as_ref()) {
+        return Err(AppError::Forbidden {
+            code: SAFETY_NOT_VERIFIED,
+            detail: "the stored evaluation is missing or not every member is SAFE".to_owned(),
+        });
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO verified_cooks \
+         (id, recipe_id, uid, household_ref, all_members_safe, rating_centi, \
+          completed, feedback_present) \
+         VALUES ($1, $2, $3, $4, true, $5, true, true)",
+    )
+    .bind(id)
+    .bind(request.recipe_id)
+    .bind(uid)
+    .bind(household_ref(household_id))
+    .bind(rating_centi)
+    .execute(pool)
+    .await?;
+    Ok(VerifiedCookResponse {
+        id,
+        recipe_id: request.recipe_id,
+        can_review: true,
+    })
+}
+
+/// Whether a stored evaluation exists and every member is `SAFE`.
+///
+/// Anything else (absent, unreadable, `WARNING`, `UNKNOWN`, empty household)
+/// is not verified: the golden rule never turns missing proof into `SAFE`.
+fn evaluation_is_all_safe(evaluation: Option<&serde_json::Value>) -> bool {
+    evaluation
+        .cloned()
+        .and_then(|value| serde_json::from_value::<sazn_proto::SafetyEvaluation>(value).ok())
+        .is_some_and(|evaluation| evaluation.all_members_safe())
+}
+
+/// Pseudonymous household reference: SHA-256 of a domain tag and the
+/// household UUID bytes. The id never appears in clear.
+fn household_ref(household_id: Uuid) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update(HOUSEHOLD_REF_DOMAIN);
+    hasher.update(household_id.as_bytes());
+    hasher.finalize().to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use sazn_core::num::ConfidenceBp;
+    use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
+    use uuid::Uuid;
+
+    use super::{evaluation_is_all_safe, household_ref};
+
+    fn evaluation(statuses: &[SafetyStatus]) -> SafetyEvaluation {
+        SafetyEvaluation {
+            by_member: statuses
+                .iter()
+                .map(|status| MemberVerdict {
+                    member_alias: "Ana".to_owned(),
+                    status: *status,
+                    confidence_bp: ConfidenceBp::CERTAIN,
+                    reasons: Vec::new(),
+                })
+                .collect(),
+            rts: RtsLabel::Verified,
+            freshness: VerdictFreshness::Fresh,
+            evaluated_at_epoch_s: 1_700_000_000,
+            engine_version: "1.0.0".to_owned(),
+        }
+    }
+
+    fn stored(evaluation: &SafetyEvaluation) -> Option<serde_json::Value> {
+        serde_json::to_value(evaluation).ok()
+    }
+
+    #[test]
+    fn only_an_all_safe_evaluation_verifies_a_cook() {
+        let safe = evaluation(&[SafetyStatus::Safe, SafetyStatus::Safe]);
+        assert!(evaluation_is_all_safe(stored(&safe).as_ref()));
+
+        for status in [SafetyStatus::Warning, SafetyStatus::Unknown] {
+            let mixed = evaluation(&[SafetyStatus::Safe, status]);
+            assert!(
+                !evaluation_is_all_safe(stored(&mixed).as_ref()),
+                "{status:?}"
+            );
+        }
+        // An empty household is not safe, and absent or unreadable data fails
+        // closed too.
+        assert!(!evaluation_is_all_safe(stored(&evaluation(&[])).as_ref()));
+        assert!(!evaluation_is_all_safe(None));
+        assert!(!evaluation_is_all_safe(Some(
+            &serde_json::json!({"members": []})
+        )));
+        assert!(!evaluation_is_all_safe(Some(&serde_json::json!("safe"))));
+    }
+
+    #[test]
+    fn the_household_reference_is_a_deterministic_hash() {
+        let household = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+        let first = household_ref(household);
+        assert_eq!(first.len(), 32);
+        assert_eq!(first, household_ref(household));
+        // The clear id never appears in the reference.
+        let clear = household.as_bytes();
+        assert!(!first.windows(clear.len()).any(|window| window == clear));
+        // Different households hash differently.
+        let other = Uuid::from_u128(0x0);
+        assert_ne!(first, household_ref(other));
+    }
+}

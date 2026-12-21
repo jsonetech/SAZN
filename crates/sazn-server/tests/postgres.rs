@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use sazn_core::num::MicroUsd;
+use sazn_core::num::{ConfidenceBp, MicroUsd};
+use sazn_proto::{MemberVerdict, RtsLabel, SafetyEvaluation, SafetyStatus, VerdictFreshness};
 use sazn_server::auth::{AuthError, TokenVerifier, VerifiedClaims, VerifyFuture};
 use sazn_server::billing::provider::{
     CheckoutSession, FakeStripe, FakeStripeReply, StripeCustomer, StripeSubscription,
@@ -188,11 +189,12 @@ async fn seed_account(pool: &PgPool, uid: &str, title: &str) -> Result<Uuid, Box
     .await?;
     sqlx::query(
         "INSERT INTO verified_cooks \
-         (id, recipe_id, household_ref, all_members_safe, rating_centi, completed, feedback_present) \
-         VALUES ($1, $2, $3, true, 450, true, false)",
+         (id, recipe_id, uid, household_ref, all_members_safe, rating_centi, completed, feedback_present) \
+         VALUES ($1, $2, $3, $4, true, 450, true, true)",
     )
     .bind(Uuid::new_v4())
     .bind(recipe_id)
+    .bind(uid)
     .bind(vec![1_u8, 2, 3])
     .execute(pool)
     .await?;
@@ -248,6 +250,94 @@ async fn cleanup_account(pool: &PgPool, uid: &str) -> Result<(), Box<dyn Error>>
         .await?;
     sqlx::query("DELETE FROM users WHERE uid = $1")
         .bind(uid)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Inserts one user and one recipe owned by it; returns the recipe id.
+async fn seed_user_recipe(
+    pool: &PgPool,
+    uid: &str,
+    title: &str,
+    household: Option<Uuid>,
+) -> Result<Uuid, Box<dyn Error>> {
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, $2)")
+        .bind(uid)
+        .bind(format!("Alias {title}"))
+        .execute(pool)
+        .await?;
+    seed_recipe(pool, uid, title, household).await
+}
+
+/// Inserts one recipe of an existing user; returns the recipe id.
+async fn seed_recipe(
+    pool: &PgPool,
+    uid: &str,
+    title: &str,
+    household: Option<Uuid>,
+) -> Result<Uuid, Box<dyn Error>> {
+    let recipe_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO recipes (id, owner_uid, household_id, title, content, checksum) \
+         VALUES ($1, $2, $3, $4, '{}'::jsonb, 'checksum')",
+    )
+    .bind(recipe_id)
+    .bind(uid)
+    .bind(household)
+    .bind(title)
+    .execute(pool)
+    .await?;
+    Ok(recipe_id)
+}
+
+/// Inserts one fully verified cook of `recipe_id` for `uid`; returns its id.
+async fn insert_verified_cook(
+    pool: &PgPool,
+    uid: &str,
+    recipe_id: Uuid,
+) -> Result<Uuid, Box<dyn Error>> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO verified_cooks \
+         (id, recipe_id, uid, household_ref, all_members_safe, rating_centi, completed, feedback_present) \
+         VALUES ($1, $2, $3, $4, true, 450, true, true)",
+    )
+    .bind(id)
+    .bind(recipe_id)
+    .bind(uid)
+    .bind(vec![0_u8; 32])
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// One stored safety evaluation with a single member in `status`.
+fn all_safe_evaluation(status: SafetyStatus) -> serde_json::Value {
+    let evaluation = SafetyEvaluation {
+        by_member: vec![MemberVerdict {
+            member_alias: "Ana".to_owned(),
+            status,
+            confidence_bp: ConfidenceBp::CERTAIN,
+            reasons: Vec::new(),
+        }],
+        rts: RtsLabel::Verified,
+        freshness: VerdictFreshness::Fresh,
+        evaluated_at_epoch_s: 1_700_000_000,
+        engine_version: "1.0.0".to_owned(),
+    };
+    serde_json::to_value(evaluation).unwrap_or(serde_json::Value::Null)
+}
+
+/// Stores `evaluation` as the recipe's cached safety evaluation.
+async fn set_evaluation(
+    pool: &PgPool,
+    recipe_id: Uuid,
+    evaluation: serde_json::Value,
+) -> Result<(), Box<dyn Error>> {
+    sqlx::query("UPDATE recipes SET safety_evaluation = $2 WHERE id = $1")
+        .bind(recipe_id)
+        .bind(evaluation)
         .execute(pool)
         .await?;
     Ok(())
@@ -390,6 +480,12 @@ async fn deletion_is_idempotent_and_pseudonymizes_the_ledger() -> Result<(), Box
         .fetch_one(&pool)
         .await?;
     assert_eq!(ledger, 0);
+    // Verified cooks cascade from the account (and from its recipes).
+    let cooks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE uid = $1")
+        .bind(&uid)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(cooks, 0);
 
     // A second call is a no-op: idempotent, never an error, never a double delete.
     let response = router(state).oneshot(delete()?).await?;
@@ -796,22 +892,22 @@ async fn reviews_are_published_once_per_account_and_recipe() -> Result<(), Box<d
         return Ok(());
     };
     let uid = format!("test-{}", Uuid::new_v4());
-    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Review Test')")
-        .bind(&uid)
-        .execute(&pool)
-        .await?;
+    let recipe_id = seed_user_recipe(&pool, &uid, "Review Test", Some(Uuid::new_v4())).await?;
+    insert_verified_cook(&pool, &uid, recipe_id).await?;
     let app = router(app_state(&pool, &uid)?);
-    let submit = |body: &str| {
+    let submit = |body: String| {
         Request::builder()
             .method("POST")
             .uri("/api/reviews")
             .header(header::AUTHORIZATION, "Bearer test-token")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(body.to_owned()))
+            .body(Body::from(body))
     };
     let response = app
         .clone()
-        .oneshot(submit("recipe_id=42&rating=300&text=Bien")?)
+        .oneshot(submit(format!(
+            "recipe_id={recipe_id}&rating=300&text=Bien"
+        ))?)
         .await?;
     assert_eq!(response.status(), StatusCode::CREATED);
     let bytes = to_bytes(response.into_body(), 64 * 1024).await?;
@@ -819,14 +915,16 @@ async fn reviews_are_published_once_per_account_and_recipe() -> Result<(), Box<d
     assert_eq!(payload.pointer("/rating"), Some(&serde_json::json!(300)));
     assert_eq!(
         payload.pointer("/author_alias"),
-        Some(&serde_json::json!("Review Test"))
+        Some(&serde_json::json!("Alias Review Test"))
     );
     assert_eq!(payload.pointer("/text"), Some(&serde_json::json!("Bien")));
 
     // A second submission updates the first: one row, new rating.
     let response = app
         .clone()
-        .oneshot(submit("recipe_id=42&rating=500&text=Mejor")?)
+        .oneshot(submit(format!(
+            "recipe_id={recipe_id}&rating=500&text=Mejor"
+        ))?)
         .await?;
     assert_eq!(response.status(), StatusCode::CREATED);
     let row: (i64, i32) = sqlx::query_as(
@@ -844,15 +942,242 @@ async fn reviews_are_published_once_per_account_and_recipe() -> Result<(), Box<d
         .uri("/api/reviews")
         .header(header::AUTHORIZATION, "Bearer test-token")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            r#"{"recipe_id":"7","rating":100,"text":"Regular"}"#,
-        ))?;
+        .body(Body::from(format!(
+            r#"{{"recipe_id":"{recipe_id}","rating":100,"text":"Regular"}}"#
+        )))?;
     let response = app.oneshot(json).await?;
     assert_eq!(response.status(), StatusCode::CREATED);
 
-    sqlx::query("DELETE FROM users WHERE uid = $1")
-        .bind(&uid)
+    cleanup_account(&pool, &uid).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reviews_require_the_callers_own_verified_cook() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let cook_uid = format!("test-{}", Uuid::new_v4());
+    let other_uid = format!("test-{}", Uuid::new_v4());
+    let recipe_id = seed_user_recipe(&pool, &cook_uid, "Gate", Some(Uuid::new_v4())).await?;
+    sqlx::query("INSERT INTO users (uid, alias) VALUES ($1, 'Other')")
+        .bind(&other_uid)
         .execute(&pool)
         .await?;
+    insert_verified_cook(&pool, &cook_uid, recipe_id).await?;
+
+    let submit = |recipe_ref: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/reviews")
+            .header(header::AUTHORIZATION, "Bearer test-token")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("recipe_id={recipe_ref}&rating=300")))
+    };
+    // The account that cooked it passes.
+    let response = router(app_state(&pool, &cook_uid)?)
+        .oneshot(submit(&recipe_id.to_string())?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    // Another account without a cook of that recipe is refused.
+    let response = router(app_state(&pool, &other_uid)?)
+        .oneshot(submit(&recipe_id.to_string())?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/problem+json")
+    );
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await?;
+    let problem: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(
+        problem.pointer("/code"),
+        Some(&serde_json::json!("VERIFIED_COOK_REQUIRED"))
+    );
+    assert_eq!(problem.pointer("/status"), Some(&serde_json::json!(403)));
+
+    // A reference that names no server recipe gets the same refusal, so the
+    // endpoint never hints whether a recipe exists.
+    let response = router(app_state(&pool, &cook_uid)?)
+        .oneshot(submit("42")?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // Nothing was stored for the refused account.
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM recipe_reviews WHERE uid = $1")
+        .bind(&other_uid)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(stored, 0);
+
+    cleanup_account(&pool, &cook_uid).await?;
+    cleanup_account(&pool, &other_uid).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_cooks_are_recorded_by_the_server_under_the_caller() -> Result<(), Box<dyn Error>>
+{
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let uid = format!("test-{}", Uuid::new_v4());
+    let household = Uuid::new_v4();
+    let recipe_id = seed_user_recipe(&pool, &uid, "Verified", Some(household)).await?;
+    set_evaluation(&pool, recipe_id, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    let state = app_state(&pool, &uid)?;
+
+    let record = |recipe: Uuid, rating: u16, completed: bool| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/verified-cooks")
+            .header(header::AUTHORIZATION, "Bearer test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                "{{\"recipe_id\":\"{recipe}\",\"rating_centi\":{rating},\
+                  \"completed\":{completed},\"feedback_present\":true}}"
+            )))
+    };
+
+    let response = router(Arc::clone(&state))
+        .oneshot(record(recipe_id, 450, true)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let row: (String, i32, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT uid, octet_length(household_ref), all_members_safe, completed, \
+                feedback_present, rating_centi = 450 \
+         FROM verified_cooks WHERE recipe_id = $1",
+    )
+    .bind(recipe_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row, (uid.clone(), 32, true, true, true, true));
+
+    // The review gate is now open for the account that cooked it.
+    let review = Request::builder()
+        .method("POST")
+        .uri("/api/reviews")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("recipe_id={recipe_id}&rating=400")))?;
+    let response = router(Arc::clone(&state)).oneshot(review).await?;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    // Out-of-range rating and an unfinished cook are rejected.
+    for (rating, completed) in [(501_u16, true), (300, false)] {
+        let response = router(Arc::clone(&state))
+            .oneshot(record(recipe_id, rating, completed)?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{rating}");
+    }
+
+    // Warning or unknown safety never verifies a cook (the golden rule).
+    for status in [SafetyStatus::Warning, SafetyStatus::Unknown] {
+        set_evaluation(&pool, recipe_id, all_safe_evaluation(status)).await?;
+        let response = router(Arc::clone(&state))
+            .oneshot(record(recipe_id, 400, true)?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{status:?}");
+    }
+
+    // A recipe without a household cannot produce a Verified Cook.
+    let homeless = seed_recipe(&pool, &uid, "Homeless", None).await?;
+    set_evaluation(&pool, homeless, all_safe_evaluation(SafetyStatus::Safe)).await?;
+    let response = router(Arc::clone(&state))
+        .oneshot(record(homeless, 400, true)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // Another account's recipe, and an unknown one, are not addressable.
+    let stranger_uid = format!("test-{}", Uuid::new_v4());
+    let stranger_recipe =
+        seed_user_recipe(&pool, &stranger_uid, "Stranger", Some(Uuid::new_v4())).await?;
+    for unknown in [stranger_recipe, Uuid::new_v4()] {
+        let response = router(Arc::clone(&state))
+            .oneshot(record(unknown, 400, true)?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    cleanup_account(&pool, &uid).await?;
+    cleanup_account(&pool, &stranger_uid).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_and_deletion_follow_the_verified_cook_account_link() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = pool().await else {
+        return Ok(());
+    };
+    let cook_uid = format!("test-{}", Uuid::new_v4());
+    let host_uid = format!("test-{}", Uuid::new_v4());
+    let host_recipe = seed_user_recipe(&pool, &host_uid, "Host", Some(Uuid::new_v4())).await?;
+    let own_recipe = seed_user_recipe(&pool, &cook_uid, "Own", Some(Uuid::new_v4())).await?;
+    // One cook on another account's recipe, one on its own.
+    let guest_cook = insert_verified_cook(&pool, &cook_uid, host_recipe).await?;
+    let own_cook = insert_verified_cook(&pool, &cook_uid, own_recipe).await?;
+
+    // The export carries both, scoped to the account.
+    let request = Request::builder()
+        .uri("/api/account/export")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .body(Body::empty())?;
+    let response = router(app_state(&pool, &cook_uid)?)
+        .oneshot(request)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+    let export: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let exported: Vec<&str> = export
+        .pointer("/verified_cooks")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.pointer("/id").and_then(serde_json::Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        exported.contains(&guest_cook.to_string().as_str()),
+        "{export}"
+    );
+    assert!(
+        exported.contains(&own_cook.to_string().as_str()),
+        "{export}"
+    );
+
+    // Deletion cascades from the account: the guest cook goes even though its
+    // recipe belongs to another user, and the own cook goes with its recipe.
+    let delete = Request::builder()
+        .method("DELETE")
+        .uri("/api/account")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .body(Body::empty())?;
+    let response = router(app_state(&pool, &cook_uid)?).oneshot(delete).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM verified_cooks WHERE uid = $1")
+        .bind(&cook_uid)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(remaining, 0);
+    // The other account and its recipe are untouched.
+    let host_recipes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM recipes WHERE id = $1")
+        .bind(host_recipe)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(host_recipes, 1);
+
+    // The tombstone user left by the pseudonymized ledger cleanup.
+    sqlx::query(
+        "DELETE FROM users WHERE alias = 'Deleted account' AND uid NOT IN \
+         (SELECT DISTINCT uid FROM ai_credits_ledger)",
+    )
+    .execute(&pool)
+    .await?;
+    cleanup_account(&pool, &host_uid).await?;
     Ok(())
 }

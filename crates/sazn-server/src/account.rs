@@ -8,8 +8,11 @@
 //! Deletion policy (PRIVACY.md is silent about legal retention, so the safest
 //! reading is implemented):
 //!
-//! - Account profile, recipes (with their verified cooks), the caller's
-//!   shopping items and their reviews are hard-deleted.
+//! - Account profile, recipes, the account's verified cooks, the caller's
+//!   shopping items and their reviews are hard-deleted. Recipes are deleted
+//!   explicitly (their owner foreign key does not cascade); verified cooks
+//!   cascade from the account row and from the recipe row, and reviews
+//!   cascade from the account row.
 //! - The AI credit ledger is an accounting record. It is kept, but its rows
 //!   are re-attributed to a fresh random tombstone identity, so the amounts
 //!   survive for legal retention while the link to the person does not.
@@ -46,7 +49,7 @@ pub struct DataExport {
     pub account: AccountProfile,
     /// Every recipe owned by the account, including soft-deleted ones.
     pub recipes: Vec<RecipeRecord>,
-    /// Cooks of the account's recipes recorded as verified.
+    /// Cooks the account made or that happened on its recipes.
     pub verified_cooks: Vec<VerifiedCookRecord>,
     /// Shopping items the account added, including soft-deleted ones.
     pub shopping_items: Vec<ShoppingItemRecord>,
@@ -331,7 +334,12 @@ async fn load_recipes(pool: &PgPool, uid: &str) -> Result<Vec<RecipeRecord>, App
     Ok(recipes)
 }
 
-/// Every verified cook of `uid`'s recipes, oldest first.
+/// Every verified cook the account made (`uid`) or that happened on one of its
+/// recipes, oldest first.
+///
+/// The cook's own `uid` is never exported: a row cooked by another account on
+/// this account's recipe is household data of this account, but the other
+/// identity is not.
 async fn load_verified_cooks(
     pool: &PgPool,
     uid: &str,
@@ -341,7 +349,7 @@ async fn load_verified_cooks(
          v.all_members_safe, v.rating_centi, v.completed, v.feedback_present, \
          EXTRACT(EPOCH FROM v.cooked_at)::bigint AS cooked_at_epoch_s \
          FROM verified_cooks v JOIN recipes r ON r.id = v.recipe_id \
-         WHERE r.owner_uid = $1 ORDER BY v.cooked_at, v.id",
+         WHERE v.uid = $1 OR r.owner_uid = $1 ORDER BY v.cooked_at, v.id",
     )
     .bind(uid)
     .fetch_all(pool)
@@ -519,14 +527,10 @@ pub async fn delete(pool: &PgPool, uid: &str) -> Result<DeleteOutcome, AppError>
             pseudonymized_ledger_entries: 0,
         });
     }
-    // Verified cooks point at recipes: remove them before their recipes.
-    sqlx::query(
-        "DELETE FROM verified_cooks WHERE recipe_id IN \
-         (SELECT id FROM recipes WHERE owner_uid = $1)",
-    )
-    .bind(uid)
-    .execute(&mut *tx)
-    .await?;
+    // Personal rows: verified_cooks cascade from the recipe row deleted here
+    // and from the account row deleted below; recipe_reviews cascade from the
+    // account row. Shopping items are re-attributed by hand because
+    // `added_by` has no foreign key.
     sqlx::query("DELETE FROM recipes WHERE owner_uid = $1")
         .bind(uid)
         .execute(&mut *tx)
