@@ -4,13 +4,14 @@ SAZN (`jsonetech/SAZN`): Rust rewrite of the SAZÓN cooking app. Web-first: Lept
 
 ## Current repo state
 - Full workspace at the repo root: 10 crates under `crates/` plus `xtask/` and the Node `e2e/` harness. The R0-R13 plan plus later slices (R14-R37: voice, TTS, Stripe + Plus, client wiring, MCP server, trust-hardening fixes, safety-evaluate writer, seal degradation, idempotent sealing, browser E2E harness, testing/tooling batch) are implemented, verified and merged to `main` through PRs #1-#19. `main` is the delivered state; work happens on short-lived branches delivered by PR + merge.
-- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0033), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
+- `docs/` holds the contract (Spanish): `BLUEPRINT.md` (master), `SAFETY.md`, `DESIGN.md`, plus process docs - live state in `STATE.md`, decisions in `DECISIONS.md` (ADR-0001..0034), and `ARCHITECTURE.md`, `SECURITY.md`, `PRIVACY.md`, `EVALS.md`, `PLAN.md`, `TODO.md`, `RUNBOOK.md`, `METRICS.md`, `LICENSES.md`, `TRUST.md`, `SOCIAL.md`.
 - Do not invent code that contradicts the docs; when code and docs disagree, code wins and the doc gets a `docs/DECISIONS.md` entry.
 
 ## Read the contract before changing anything
 - `docs/BLUEPRINT.md` - master build contract: crate graph, root `Cargo.toml` template, workspace lints, rules RS-01..RS-30, phases R0-R13 (strict order).
 - `docs/SAFETY.md` - food-safety engine contract (`TRUST.md` section covers the NexusZT integration).
 - `docs/DESIGN.md` - visual system (`SOCIAL.md` and `ANEXO-A` cover social layer and server/web engineering).
+- `docs/SAZN-ORCHESTRATOR.md` - corpus-building pipeline contract (orchestrator F0-F9, regional crawler variants); user-authored, never edited by agents - the repo wins on discrepancy (see ADR-0034).
 - Precedence: safety & privacy > SAFETY.md > TRUST.md > BLUEPRINT.md > agent preference.
 - Docs are written in Spanish; keep them in Spanish. Code, identifiers and code comments stay English and ASCII (crate name `sazn`, never `sazón` or tildes).
 - The git remote is `jsonetech/SAZN` (the repository URL inside the BLUEPRINT Cargo template still says `SAZ-N`, and its pinned dependency versions are stale too; the real root `Cargo.toml` is authoritative).

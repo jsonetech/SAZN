@@ -40,6 +40,7 @@
   - R35 (2026-12-21): sellado idempotente - `0009_pending_receipts.sql` (`pending_receipts`, único `NULLS NOT DISTINCT (recipe_id, constraints_snapshot_at, recipe_checksum)`); `safety_evaluation` reusa la evaluación sellada y su receipt id cuando las versiones, la evaluación normalizada (`normalized`) y el alta de membresía más reciente coinciden, upsertea la fila pendiente tras sellar (`ON CONFLICT DO UPDATE`) y la borra en la transacción que escribe el veredicto; una escritura nula (409/404) la borra, una transitoria la deja; 2 tests unitarios nuevos y 3 tests Postgres nuevos; `ci: OK` y suite Postgres 45/45 con Postgres 16.16 (ADR-0030)
   - R36 (2026-12-21): harness E2E de navegador - ejemplo `ssr_preview` en `crates/sazn-web/examples/` (servidor HTTP std-only que sirve páginas SSR reales + el CSS del repo; `?lang/?theme/?servings/?q` y los extras solo-harness `?state=`/`?eligible=0` como glue documentado) y paquete Node `e2e/` con @playwright/test 1.66.1 y @axe-core/playwright 4.14.1 fijados, `playwright.config.ts` que levanta el ejemplo como webServer y 8 specs (shell, library, detail, review, cook, plans, i18n, a11y); 14 probes de ruta correctos, `npx playwright test`: 72 tests, 69 pasados, 3 skipped (`test.fixme`: tick de timer, wake lock y reanudación offline, con motivo), 0 fallidos; 45 escaneos axe (5 rutas x 3 locales x 3 temas) con 0 serious/critical; dos defectos REALES de a11y corregidos en código de app (SafetySnapshot con `dt/dd` bajo `div[role=group]` y contraste de `--brand-text` en Cook Mode) en vez de excluirlos (ADR-0032); `ci: OK`
   - R37 (2026-12-21): tanda de mejoras de alto valor - cargo-mutants sobre `sazn-safety` (93 mutantes: 57 muertos, 7 vivos, 29 inviables; los 7 supervivientes en umbrales de `sanity.rs`, 5 casos de frontera agregados y re-corrida acotada 46/40/1/5 con el superviviente restante EQUIVALENTE y documentado), cargo-geiger 0.14.0 (0 `unsafe` de primera parte en los 11 crates; `scripts/geiger.ps1` + `scripts/geiger-baseline.json`, fuera de `ci.ps1`), encoding_rs 0.8.44 (decodificado por charset del `Content-Type` con fallback UTF-8 y `ImportError::UndecodableBody` -> HTTP 422; 57 tests de import), nextest 0.9.154 + `nextest.toml` (752 tests; perfiles default/ci/slow; NO reemplaza el test del DoD), httpmock 0.9.0 (2 tests del camino HTTP real de degradación SEAL_FAILED en `tests/postgres.rs`; suite Postgres 47/47), insta 1.49.0 (`wire_snapshots.rs` + 4 snapshots commiteados) y cargo-machete 0.10.1 (sin deps sin uso); `ci: OK`, hydrate wasm 1,144,528 B (ADR-0033)
+  - Contrato del pipeline de corpus (2026-12-21): registrado `docs/SAZN-ORCHESTRATOR.md` (especificación de usuario: orquestador F0→F9, variantes regionales y crates de corpus), NO ejecutado por este repo; discrepancias verificadas frente al código en ADR-0034
 - Hecho SIN verificar:
   - Nada aún
 - En curso:
@@ -47,7 +48,7 @@
 - Bloqueos / dudas abiertas:
   - Ninguno
 - Decisiones nuevas (→ DECISIONS.md):
-  - ADR-0001 … ADR-0033
+  - ADR-0001 … ADR-0034
 - Comandos que pasan:
   - los seis comandos del Definition of Done
 - Deuda técnica conocida:
