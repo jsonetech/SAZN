@@ -18,4 +18,4 @@ Todo lo no construido, priorizado. Se actualiza en cada hito.
 Nota: las etiquetas R21-R35 ya se consumieron en slices de confianza y servidor (ver `STATE.md`); la numeración de `PLAN.md` para el roadmap restante es indicativa.
 
 ## Decisiones humanas pendientes
-- [ ] Licencia final del proyecto (ver DECISIONS ADR-0003)
+- [x] Licencia final del proyecto: BUSL-1.1 en el workspace + Apache-2.0 en `sazn-receipt`/`sazn-client`/`sazn-mcp` (ADR-0003 resuelto 2026-12-21; ver `LICENSES.md`)
