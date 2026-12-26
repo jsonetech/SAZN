@@ -16,10 +16,6 @@ allow = [
     # R10: xxhash-rust (via server_fn/leptos) ships under Boost 1.0,
     # a permissive OSI-approved license. DECISIONS.md entry pending.
     "BSL-1.0",
-    # Workspace crates carry BUSL-1.1 (ADR-0003 resolution): cargo deny walks
-    # the workspace members in some paths. Three verification crates override
-    # it with Apache-2.0.
-    "BUSL-1.1",
 ]
 confidence-threshold = 0.93
 
