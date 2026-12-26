@@ -22,7 +22,7 @@ pub struct ProcessEnv;
 
 impl Env for ProcessEnv {
     fn var(&self, key: &str) -> Option<String> {
-        std::env::var(key).ok()
+        std::env::var(key).ok().filter(|v| !v.trim().is_empty())
     }
 }
 
@@ -407,11 +407,15 @@ impl AppConfig {
 
 /// OIDC settings: both issuer and audience, or neither.
 fn load_oidc(env: &dyn Env) -> Result<Option<OidcSettings>, ConfigError> {
-    match (env.var("SAZN_OIDC_ISSUER"), env.var("SAZN_OIDC_AUDIENCE")) {
+    let non_empty = |key: &str| env.var(key).filter(|v| !v.trim().is_empty());
+    match (
+        non_empty("SAZN_OIDC_ISSUER"),
+        non_empty("SAZN_OIDC_AUDIENCE"),
+    ) {
         (Some(issuer), Some(audience)) => Ok(Some(OidcSettings {
             issuer,
             audience,
-            jwks_uri: env.var("SAZN_OIDC_JWKS_URI"),
+            jwks_uri: non_empty("SAZN_OIDC_JWKS_URI"),
         })),
         (None, None) => Ok(None),
         (issuer, _) => Err(ConfigError::MissingVariable {
@@ -615,6 +619,18 @@ mod tests {
         assert!(
             matches!(result, Err(ConfigError::InvalidVariable { key, .. }) if key == "SAZN_RATE_LIMIT_RPS")
         );
+    }
+
+    #[test]
+    fn empty_oidc_variables_are_treated_as_unset() -> Result<(), ConfigError> {
+        let env = FakeEnv::new(&[
+            ("SAZN_OIDC_ISSUER", ""),
+            ("SAZN_OIDC_AUDIENCE", "   "),
+            ("SAZN_OIDC_JWKS_URI", ""),
+        ]);
+        let config = AppConfig::from_env(&env)?;
+        assert!(config.oidc.is_none());
+        Ok(())
     }
 
     #[test]
