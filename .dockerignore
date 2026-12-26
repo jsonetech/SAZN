@@ -1,0 +1,11 @@
+.git
+target
+e2e
+docs
+odd
+sazn-corpus
+.atl
+.codegraph
+*.md
+.env
+.env.*
