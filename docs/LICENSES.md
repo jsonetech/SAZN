@@ -6,7 +6,6 @@ Inventario de licencias de datos y dependencias.
 | Archivo | Licencia | Estado |
 |---|---|---|
 | `LICENSE` | Apache-2.0 | vigente (todo el workspace) |
-| `LICENSE-APACHE` | Apache-2.0 | copia canónica para compatibilidad con herramientas |
 | `NOTICE` | Apache-2.0 notice | vigente |
 | `Cargo.toml` `license` | `Apache-2.0` | workspace (todos los 19 miembros heredan `license.workspace = true`) |
 
