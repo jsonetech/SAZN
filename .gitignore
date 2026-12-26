@@ -6,3 +6,5 @@ e2e/test-results/
 e2e/playwright-report/
 # Corpus pipeline working data: raw artifacts, runs, indexes and reports.
 /sazn-corpus/
+# Local assistant skill registry (contains machine-local paths).
+.atl/

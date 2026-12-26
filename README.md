@@ -58,4 +58,4 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting and [docs/SECURITY.md
 
 ## License
 
-Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE), [LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE), and [docs/LICENSES.md](docs/LICENSES.md).
+Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE), [NOTICE](NOTICE), and [docs/LICENSES.md](docs/LICENSES.md).
