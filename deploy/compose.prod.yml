@@ -1,0 +1,91 @@
+# Production Compose stack: PostgreSQL 16 + NexusZT sidecar + SAZN server.
+#
+# Network isolation:
+# - postgres (5432) and nexus-zt (3002) stay strictly on the internal network.
+# - sazn-server binds to 127.0.0.1:3000 so a reverse proxy (Caddy/Nginx/Cloudflare
+#   Tunnel) terminates TLS in front.
+#
+# Usage:
+#   cp deploy/.env.prod.example deploy/.env.prod   # fill with real secrets
+#   docker compose -f deploy/compose.prod.yml --env-file deploy/.env.prod up -d --build
+
+name: sazn-prod
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sazn}
+      POSTGRES_USER: ${POSTGRES_USER:-sazn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sazn} -d ${POSTGRES_DB:-sazn}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  nexus-zt:
+    build:
+      context: ${NEXUS_ZT_BUILD_CONTEXT:-../../NexusZT}
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NEXUS_ZT_TOKEN: ${SAZN_NEXUS_TOKEN:?SAZN_NEXUS_TOKEN is required}
+      NEXUS_ZT_COUNTER_ENV: ${NEXUS_ZT_COUNTER_ENV:-development}
+      NEXUS_ZT_COUNTER_SALT: ${NEXUS_ZT_COUNTER_SALT:-}
+      RUST_LOG: ${NEXUS_ZT_RUST_LOG:-info}
+    volumes:
+      - nexus_state:/var/lib/nexus-zt
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:3002/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  sazn-server:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nexus-zt:
+        condition: service_healthy
+    environment:
+      SAZN_BIND_ADDR: 0.0.0.0:3000
+      DATABASE_URL: postgres://${POSTGRES_USER:-sazn}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-sazn}
+      SAZN_NEXUS_BASE_URL: http://nexus-zt:3002
+      SAZN_NEXUS_TOKEN: ${SAZN_NEXUS_TOKEN:?SAZN_NEXUS_TOKEN is required}
+      SAZN_NEXUS_TIMEOUT_MS: ${SAZN_NEXUS_TIMEOUT_MS:-5000}
+      SAZN_OIDC_ISSUER: ${SAZN_OIDC_ISSUER:-}
+      SAZN_OIDC_AUDIENCE: ${SAZN_OIDC_AUDIENCE:-}
+      SAZN_OIDC_JWKS_URI: ${SAZN_OIDC_JWKS_URI:-}
+      RUST_LOG: ${SAZN_RUST_LOG:-info}
+    ports:
+      - "127.0.0.1:${SAZN_HOST_PORT:-3000}:3000"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  postgres_data:
+  nexus_state:
+
+networks:
+  internal:
+    driver: bridge
