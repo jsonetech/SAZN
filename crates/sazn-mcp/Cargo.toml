@@ -3,9 +3,7 @@ name = "sazn-mcp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# Explicit override of the workspace license (BUSL-1.1): this crate is part of
-# the third-party verification surface and stays Apache-2.0.
-license = "Apache-2.0"
+license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "SAZN MCP server: public cooking tools over stdio JSON-RPC 2.0."
