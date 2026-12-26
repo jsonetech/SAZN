@@ -82,6 +82,24 @@ services:
       retries: 5
       start_period: 20s
 
+  # Optional Cloudflare Tunnel (zero inbound ports required).
+  # Enable with:
+  #   docker compose -f deploy/compose.prod.yml --env-file deploy/.env.prod --profile tunnel up -d
+  # In the Cloudflare Zero Trust dashboard, point the tunnel's public hostname
+  # to http://sazn-server:3000.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    depends_on:
+      sazn-server:
+        condition: service_healthy
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    networks:
+      - internal
+
 volumes:
   postgres_data:
   nexus_state:
