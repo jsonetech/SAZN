@@ -24,6 +24,21 @@ curl -sf http://127.0.0.1:3000/health/ready
 
 `sazn-server` runs SQLx migrations (`0001..0009`) automatically on startup.
 
+## 2b. Expose via Cloudflare Tunnel (optional, zero inbound ports)
+
+Instead of opening port 80/443 or running Caddy/Nginx:
+
+1. In **Cloudflare Zero Trust -> Networks -> Tunnels**, create a **Cloudflared** tunnel (remotely managed).
+2. Add a Public Hostname (e.g. `api.sazn.example`) pointing to service `http://sazn-server:3000`.
+3. Copy the tunnel token into `CLOUDFLARE_TUNNEL_TOKEN` in `deploy/.env.prod` (never commit it).
+4. Start the stack with the `tunnel` profile:
+
+```sh
+docker compose -f deploy/compose.prod.yml --env-file deploy/.env.prod --profile tunnel up -d --build
+```
+
+`postgres` (`5432`) and `nexus-zt` (`3002`) remain completely unreachable from the internet. Optionally wrap the hostname with **Cloudflare Access** (free up to 50 users) for private beta gating before opening public traffic.
+
 ## 3. Connect the sidecar to the official global attestation counter (`0` -> `1` for real)
 
 1. Wait until `nexus-zt` has created `/var/lib/nexus-zt/acp-signing-key.hex` (created on the first sealed receipt, or pre-generated as a 64-hex Ed25519 seed inside the volume with owner `nexuszt:nexuszt` and mode `0600`).
